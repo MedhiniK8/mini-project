@@ -1,6 +1,6 @@
 # Sports Venue and Equipment Booking System
 
-A student-focused project skeleton for exploring sports venues and, in a later milestone, booking courts and optional equipment. No registration, login, booking, allocation, or cancellation behavior is implemented yet.
+A student-focused project for exploring sports venues and, in later milestones, booking courts and optional equipment. Student registration data validation and persistence are implemented; login, booking, allocation, and cancellation are not. Registration does not use email verification or OTP.
 
 ## Technology
 
@@ -13,8 +13,8 @@ A student-focused project skeleton for exploring sports venues and, in a later m
 
 - **E1 — Concurrency:** interval/resource synchronization (FR-10, NFR-01, NFR-04); interface only.
 - **E2 — Allocation & Conflict:** availability, interval/player/equipment rules, calendar splits/merges; responsibilities documented only.
-- **E3 — Persistence:** async MongoDB lifecycle, repositories, transactions, slot claims and inventory; optional connection lifecycle only.
-- **E4 — Communication:** API routes, student workflow orchestration, auth, error mapping, and live updates; only health/readiness are implemented.
+- **E3 — Persistence:** async MongoDB lifecycle and student registration persistence; booking repositories, transactions, slot claims, and inventory are planned.
+- **E4 — Communication:** student registration, health, and readiness routes; login, booking workflows, and live updates are planned.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the planned control flow.
 
@@ -33,7 +33,7 @@ Copy-Item backend\.env.example backend\.env
 python -m uvicorn app.main:app --app-dir backend --reload
 ```
 
-The API listens at `http://localhost:8000`. `GET /api/health` works without MongoDB. `GET /api/ready` reports `503` until an explicit database ping succeeds. Leave `MONGODB_URI` empty until Atlas is configured.
+The API listens at `http://localhost:8000`. `GET /api/health` works without MongoDB. `GET /api/ready` reports `503` until an explicit database ping succeeds. `POST /api/auth/register` requires a configured MongoDB connection and returns `503` when `MONGODB_URI` is empty. Leave it empty until Atlas is configured.
 
 ### Frontend
 
@@ -61,7 +61,7 @@ npm run build
 
 ## Frontend routes
 
-`/`, `/login`, `/register`, `/verify-email`, `/dashboard`, `/courts/:courtId/calendar`, `/booking`, and `/my-bookings` are present. All except the landing page are explicitly marked planned and not implemented. No fake accounts, availability, or booking confirmations are shown.
+`/`, `/login`, `/register`, `/dashboard`, `/courts/:courtId/calendar`, `/booking`, and `/my-bookings` are present. The legacy `/verify-email` path redirects to registration; email verification and OTP are not used. The registration form calls the implemented backend contract in [docs/API_CONTRACTS.md](docs/API_CONTRACTS.md); login is still planned. No availability, booking, or booking confirmations are implemented.
 
 ## Shared contracts
 
@@ -69,8 +69,8 @@ The backend defines `TimeInterval`, `EquipmentRequest`, `BookingRequest`, `LockT
 
 ## Scope and next work
 
-This skeleton does not create database collections, indexes, or records, and it does not contact Atlas during tests. Calendar rules, operating hours, booking duration, inventory counts, and other unspecified S1 rules remain **TO BE FINALIZED**.
+Registration creates the `users` collection and unique email/USN indexes when the endpoint is used. Tests use a fake database and do not contact or establish integration with Atlas. Calendar rules, operating hours, booking duration, inventory counts, and other unspecified S1 rules remain **TO BE FINALIZED**.
 
-Planned features include registration/OTP, login, catalog, seven-day calendar, booking preview and confirmation, concurrency-safe transactions, live updates, and student cancellation. Admin FR-15–FR-17 are deferred, not removed; E1 M5 watchdog is deferred.
+Planned features include login, catalog, seven-day calendar, booking preview and confirmation, concurrency-safe transactions, live updates, and student cancellation. Admin FR-15–FR-17 are deferred, not removed; E1 M5 watchdog is deferred.
 
 Suggested next milestone: implement and test E3 repository interfaces and MongoDB serialization decisions without adding booking workflows until the collection/index design is approved.

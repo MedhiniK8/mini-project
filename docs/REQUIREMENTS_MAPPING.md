@@ -1,10 +1,10 @@
 # S1 requirements mapping
 
-This table maps planned student workflows to the engine that owns the primary responsibility. All feature IDs below are **PLANNED — NOT IMPLEMENTED** in this skeleton.
+This table maps student workflows to the engine that owns the primary responsibility. FR-01 registration data validation and persistence are implemented. Email verification/OTP is not part of the current requirements; all other feature behavior remains **PLANNED — NOT IMPLEMENTED**.
 
 | S1 requirement | Primary engine | Supporting engines |
 |---|---|---|
-| FR-01 registration and OTP | E4 | E3 |
+| FR-01 registration data (implemented; no OTP) | E4 | E3 |
 | FR-02 login | E4 | E3 |
 | FR-03 sports dashboard | E4 | E3 |
 | FR-04 court selector and calendar | E4 | E2, E3 |

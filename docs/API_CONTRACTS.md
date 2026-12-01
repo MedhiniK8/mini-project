@@ -1,6 +1,39 @@
 # API contracts
 
-All API paths use the `/api` prefix. Only health and readiness are implemented.
+All API paths use the `/api` prefix. Student registration, health, and readiness are implemented.
+
+## Implemented registration
+
+### `POST /api/auth/register`
+
+Registers a student and returns `201 Created`. The request shape is:
+
+```json
+{
+  "full_name": "Asha Reddy",
+  "usn": "01fe26bcs001",
+  "email": "01fe26bcs001@gmail.com",
+  "branch": "BCS",
+  "mobile_number": "9876543210",
+  "password": "SecurePass123",
+  "confirm_password": "SecurePass123"
+}
+```
+
+- Full names are 2–100 characters, require at least one alphabetic character, and allow only letters, spaces, hyphens, apostrophes, and periods. Leading/trailing whitespace and consecutive spaces are rejected without normalization.
+- USNs use the fixed `01FE` prefix, a two-digit admission year from the current year through three years earlier, one of `BCS`, `BCI`, `BEC`, `BEE`, `BME`, `BCV`, `BAR`, `BCA`, `BBA`, `BARC`, or `BBT`, and a serial from `001` to `999`. `branch` must match the branch encoded in the USN.
+- `email` is required and must exactly match the USN-derived address `${usn.lower()}@gmail.com`.
+- Indian mobile numbers must be exactly 10 ASCII digits, beginning with 6, 7, 8, or 9. Prefixes and separators are rejected.
+- Passwords must have at least eight characters, must not be whitespace-only, may contain internal whitespace, and must match `confirm_password`.
+- Unknown request fields are rejected. The password is stored only as an Argon2id hash; neither password nor confirmation is returned.
+
+Success response:
+
+```json
+{"status":"registered","email":"01fe26bcs001@gmail.com"}
+```
+
+The endpoint creates unique MongoDB indexes for student email and USN. Duplicate registrations return `409`; malformed or inconsistent input returns `422`; an unconfigured MongoDB returns `503`.
 
 ## Implemented
 
@@ -22,9 +55,7 @@ These are route intentions, not available endpoints. Authentication, authorizati
 
 | Route | Purpose | Status |
 |---|---|---|
-| `POST /api/auth/register` | Register a student and begin verification | PLANNED — NOT IMPLEMENTED |
 | `POST /api/auth/login` | Authenticate a student | PLANNED — NOT IMPLEMENTED |
-| `POST /api/auth/verify-email` | Verify an account using OTP | PLANNED — NOT IMPLEMENTED |
 | `POST /api/auth/logout` | End the authenticated session | PLANNED — NOT IMPLEMENTED |
 | `GET /api/sports` | List sports | PLANNED — NOT IMPLEMENTED |
 | `GET /api/sports/{sport_id}/courts` | List courts for a sport | PLANNED — NOT IMPLEMENTED |

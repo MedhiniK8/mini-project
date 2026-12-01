@@ -28,8 +28,6 @@ describe("application routes", () => {
 
   it.each([
     ["/login", "Log in"],
-    ["/register", "Register"],
-    ["/verify-email", "Verify email"],
     ["/dashboard", "Student dashboard"],
     ["/courts/court-123/calendar", "Court calendar: court-123"],
     ["/booking", "Booking"],
@@ -40,5 +38,16 @@ describe("application routes", () => {
     expect(screen.getByRole("heading", { name: title })).toBeInTheDocument();
     expect(screen.getByText(/planned — not implemented/i)).toBeInTheDocument();
     expect(screen.queryByText(/booking confirmed/i)).not.toBeInTheDocument();
+  });
+
+  it("renders a working registration form without an email-verification page", () => {
+    renderAt("/register");
+    expect(screen.getByRole("heading", { name: "Create your account" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Generated email address")).toHaveAttribute("readonly");
+  });
+
+  it("redirects the old email-verification URL to registration", () => {
+    renderAt("/verify-email");
+    expect(screen.getByRole("heading", { name: "Create your account" })).toBeInTheDocument();
   });
 });

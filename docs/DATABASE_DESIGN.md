@@ -2,7 +2,7 @@
 
 MongoDB Atlas is the selected database. The official PyMongo asynchronous API (`AsyncMongoClient`) is used. A single client belongs to each FastAPI application lifespan; client creation is deferred until lifespan startup and only occurs when `MONGODB_URI` is configured. A ping is separate from construction. Without configuration the API still starts and database-backed features remain unavailable.
 
-No collections, indexes, or records are created by this skeleton. Candidate collection boundaries:
+The registration endpoint uses the project-approved `users` collection and ensures unique indexes on normalized `email` and `usn` before storing a record. Account writes are unavailable until MongoDB is configured; tests use an in-memory fake and do not establish Atlas connectivity. Other candidate collection boundaries:
 
 ```text
 users
@@ -16,7 +16,7 @@ slot_claims
 notification_outbox
 ```
 
-Embedding versus separate documents, field-level schema, indexes, retention, and transaction boundaries require review before implementation.
+For registration, user documents contain the full name, normalized lowercase USN, branch, 10-digit mobile number, normalized generated Gmail address, Argon2id password hash, and creation timestamp. Password confirmation is never persisted. Indexes are named `uq_users_email` and `uq_users_usn`. Other field-level schemas, indexes, retention, and transaction boundaries require review before implementation.
 
 ## Transaction and identity requirements
 

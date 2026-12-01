@@ -3,8 +3,11 @@
 from contextlib import asynccontextmanager
 from collections.abc import AsyncIterator
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.config import Settings
 from app.e3_persistence.mongo import MongoConnectionManager
@@ -34,6 +37,20 @@ def create_app(
         lifespan=lifespan,
     )
     application.state.mongo = manager
+
+    @application.exception_handler(RequestValidationError)
+    async def validation_errors_without_secrets(
+        request: Request,
+        error: RequestValidationError,
+    ) -> JSONResponse:
+        if request.url.path == "/api/auth/register":
+            details = [
+                {"loc": item["loc"], "msg": item["msg"], "type": item["type"]}
+                for item in error.errors()
+            ]
+            return JSONResponse(status_code=422, content={"detail": details})
+        return await request_validation_exception_handler(request, error)
+
     application.add_middleware(
         CORSMiddleware,
         allow_origins=[configured_settings.frontend_origin],
