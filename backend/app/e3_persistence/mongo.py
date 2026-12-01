@@ -1,0 +1,79 @@
+"""Async MongoDB client lifecycle for the FastAPI application."""
+
+from collections.abc import Callable
+from typing import Any
+
+from fastapi import HTTPException, Request, status
+from pymongo import AsyncMongoClient
+from pymongo.asynchronous.database import AsyncDatabase
+from pymongo.errors import PyMongoError
+
+from app.config import Settings
+
+
+class MongoConnectionManager:
+    """Owns one optional async MongoDB client for an application lifespan."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        client_factory: Callable[..., Any] = AsyncMongoClient,
+    ) -> None:
+        self._settings = settings
+        self._client_factory = client_factory
+        self._client: Any | None = None
+        self._database: AsyncDatabase[dict[str, Any]] | None = None
+
+    @property
+    def configured(self) -> bool:
+        return bool(self._settings.mongodb_uri)
+
+    @property
+    def database(self) -> AsyncDatabase[dict[str, Any]] | None:
+        return self._database
+
+    async def start(self) -> None:
+        """Create a client only when configured; connectivity is checked separately."""
+        if not self.configured:
+            return
+        if self._client is not None:
+            raise RuntimeError("MongoDB connection manager has already been started")
+        self._client = self._client_factory(
+            self._settings.mongodb_uri,
+            serverSelectionTimeoutMS=self._settings.mongodb_connect_timeout_ms,
+        )
+        self._database = self._client[self._settings.mongodb_database]
+
+    async def ping(self) -> None:
+        """Raise when unconfigured or unreachable; never imply readiness without a ping."""
+        if self._database is None:
+            raise RuntimeError("MongoDB is not configured")
+        await self._database.command("ping")
+
+    async def close(self) -> None:
+        if self._client is not None:
+            await self._client.close()
+            self._client = None
+            self._database = None
+
+
+async def get_database(request: Request) -> AsyncDatabase[dict[str, Any]]:
+    """FastAPI dependency for future database-backed endpoints."""
+    manager: MongoConnectionManager = request.app.state.mongo
+    if manager.database is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database-backed features are unavailable because MongoDB is not configured.",
+        )
+    return manager.database
+
+
+async def database_readiness(manager: MongoConnectionManager) -> str:
+    """Return a non-sensitive readiness state after an explicit database ping."""
+    if not manager.configured:
+        return "unconfigured"
+    try:
+        await manager.ping()
+    except (PyMongoError, RuntimeError):
+        return "unavailable"
+    return "connected"
