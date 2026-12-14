@@ -1,5 +1,6 @@
 """Async MongoDB client lifecycle for the FastAPI application."""
 
+import logging
 from collections.abc import Callable
 from typing import Any
 
@@ -9,6 +10,9 @@ from pymongo.asynchronous.database import AsyncDatabase
 from pymongo.errors import PyMongoError
 
 from app.config import Settings
+
+
+logger = logging.getLogger(__name__)
 
 
 class MongoConnectionManager:
@@ -32,6 +36,10 @@ class MongoConnectionManager:
     def database(self) -> AsyncDatabase[dict[str, Any]] | None:
         return self._database
 
+    @property
+    def client(self) -> Any | None:
+        return self._client
+
     async def start(self) -> None:
         """Create a client only when configured; connectivity is checked separately."""
         if not self.configured:
@@ -41,6 +49,7 @@ class MongoConnectionManager:
         self._client = self._client_factory(
             self._settings.mongodb_uri,
             serverSelectionTimeoutMS=self._settings.mongodb_connect_timeout_ms,
+            tz_aware=True,
         )
         self._database = self._client[self._settings.mongodb_database]
 
@@ -75,5 +84,6 @@ async def database_readiness(manager: MongoConnectionManager) -> str:
     try:
         await manager.ping()
     except (PyMongoError, RuntimeError):
+        logger.exception("MongoDB readiness ping failed")
         return "unavailable"
     return "connected"

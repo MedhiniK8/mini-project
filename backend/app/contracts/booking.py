@@ -29,6 +29,11 @@ class TimeInterval(StrictContract):
         return self
 
 
+def intervals_overlap(left: TimeInterval, right: TimeInterval) -> bool:
+    """Return whether two half-open intervals overlap."""
+    return left.start < right.end and right.start < left.end
+
+
 class EquipmentRequest(StrictContract):
     equipment_id: UUID
     quantity: int = Field(strict=True, gt=0)
@@ -39,6 +44,13 @@ class BookingRequest(StrictContract):
     interval: TimeInterval
     player_count: int = Field(strict=True, gt=0)
     equipment: list[EquipmentRequest] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def equipment_ids_must_be_unique(self) -> Self:
+        identifiers = [item.equipment_id for item in self.equipment]
+        if len(identifiers) != len(set(identifiers)):
+            raise ValueError("Each equipment type can only be requested once.")
+        return self
 
 
 class LockToken(StrictContract):

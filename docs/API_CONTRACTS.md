@@ -1,12 +1,35 @@
 # API contracts
 
-All API paths use the `/api` prefix. Student registration, health, and readiness are implemented.
+All HTTP API paths use the `/api` prefix. Database-backed routes return `503` if MongoDB is not configured or available. Responses do not expose connection details or password hashes.
 
-## Implemented registration
+## Public routes
+
+| Method and route | Behavior |
+|---|---|
+| `GET /api/health` | Database-independent liveness response. |
+| `GET /api/ready` | `200` only after a successful MongoDB ping; otherwise `503`. |
+| `GET /api/site-info` | Public, non-personalized project description. |
+| `GET /api/sports` | Reads the active MongoDB catalog and idempotently initializes the six required sport documents. Includes whether player limits are configured. |
+| `GET /api/sports/{sport_id}/courts` | Returns only active courts associated with that UUID sport. Facility values come from MongoDB. |
+| `GET /api/courts/{court_id}/calendar` | Returns today's and the next six local court dates, with interval instants in UTC and configured timezone. Guest views never identify booking owners; an authenticated owner sees `MY_BOOKING`. |
+| `GET /api/equipment?sport_id=<UUID>` | Lists active equipment names/UUIDs for the selected sport without exposing or inventing inventory quantities. |
+| `GET /api/ws/courts/{court_id}` | Same-origin, process-local WebSocket notifications after committed changes. Polling remains required across processes. |
+| `PUT /api/admin/facility/sports/{sport_id}/player-limits` | Admin bearer token required. Updates `sports.min_players` and `sports.max_players` in MongoDB. |
+| `PUT /api/admin/facility/courts/{court_id}/capacity` | Admin bearer token required. Updates `courts.capacity` in MongoDB. |
+
+Unconfigured courts, hours, player limits, or inventory are reported as setup-needed; they are not represented as available.
+
+## Facility configuration administration
+
+Set `ADMIN_API_TOKEN` in the backend environment before using either update route. Send it as `Authorization: Bearer <token>`. The token is not returned or logged; an unset token disables administration. Missing or invalid credentials receive `401`, and an unset server token receives `503`.
+
+Player-limit updates require positive integers with `max_players >= min_players`. Court-capacity updates require a positive integer and are rejected if the capacity is below the sport minimum or would invalidate a current/future booking. Conflicting changes return `409`; nonexistent sport/court IDs return `404`. The existing public sports and courts catalog endpoints return the persisted values for subsequent booking validations.
+
+## Registration and authentication
 
 ### `POST /api/auth/register`
 
-Registers a student and returns `201 Created`. The request shape is:
+Request:
 
 ```json
 {
@@ -20,55 +43,29 @@ Registers a student and returns `201 Created`. The request shape is:
 }
 ```
 
-- Full names are 2–100 characters, require at least one alphabetic character, and allow only letters, spaces, hyphens, apostrophes, and periods. Leading/trailing whitespace and consecutive spaces are rejected without normalization.
-- USNs use the fixed `01FE` prefix, a two-digit admission year from the current year through three years earlier, one of `BCS`, `BCI`, `BEC`, `BEE`, `BME`, `BCV`, `BAR`, `BCA`, `BBA`, `BARC`, or `BBT`, and a serial from `001` to `999`. `branch` must match the branch encoded in the USN.
-- `email` is required and must exactly match the USN-derived address `${usn.lower()}@gmail.com`.
-- Indian mobile numbers must be exactly 10 ASCII digits, beginning with 6, 7, 8, or 9. Prefixes and separators are rejected.
-- Passwords must have at least eight characters, must not be whitespace-only, may contain internal whitespace, and must match `confirm_password`.
-- Unknown request fields are rejected. The password is stored only as an Argon2id hash; neither password nor confirmation is returned.
+Registration validation matches [the approved field rules](./REQUIREMENTS_MAPPING.md). Success is `201` with `{"status":"registered","email":"..."}`. Password and confirmation are neither persisted nor returned. There is no OTP or email verification.
 
-Success response:
+### `POST /api/auth/login`
 
-```json
-{"status":"registered","email":"01fe26bcs001@gmail.com"}
-```
+Requires the configured frontend `Origin` header. JSON body: `{"email":"...","password":"..."}`. On success returns the safe student profile and a CSRF token; the opaque session is set as an HttpOnly, SameSite=Strict cookie. Default session lifetime is eight hours. Invalid credentials return one generic `401`.
 
-The endpoint creates unique MongoDB indexes for student email and USN. Duplicate registrations return `409`; malformed or inconsistent input returns `422`; an unconfigured MongoDB returns `503`.
+### `GET /api/auth/me`
 
-## Implemented
+Restores the current session after reload and returns the safe profile plus the CSRF token. Expired/invalid sessions return `401`.
 
-### `GET /api/health`
+### `POST /api/auth/logout`
 
-Database-independent liveness response (`200`):
+Requires the session cookie, same-origin `Origin`, and `X-CSRF-Token`; deletes the server-side session and expires the cookie (`204`).
 
-```json
-{"status":"ok","service":"sports-booking-api"}
-```
+### `PUT /api/auth/profile`
 
-### `GET /api/ready`
+Requires authentication and CSRF. Accepts `full_name` and `mobile_number`. USN, branch, and USN-derived email are read-only and cannot be changed through this endpoint.
 
-Explicit MongoDB readiness check. Returns `200` and `{"status":"ready","database":"connected"}` only after a successful ping. Returns `503` with `database` set to `unconfigured` or `unavailable` otherwise. It never includes connection details.
+### `POST /api/auth/password`
 
-## Planned — not implemented
+Requires authentication and CSRF. Accepts `current_password`, `new_password`, and `confirm_password`. New password follows the registration policy; other sessions are revoked.
 
-These are route intentions, not available endpoints. Authentication, authorization, error formats, and some payload fields are **TO BE FINALIZED**.
-
-| Route | Purpose | Status |
-|---|---|---|
-| `POST /api/auth/login` | Authenticate a student | PLANNED — NOT IMPLEMENTED |
-| `POST /api/auth/logout` | End the authenticated session | PLANNED — NOT IMPLEMENTED |
-| `GET /api/sports` | List sports | PLANNED — NOT IMPLEMENTED |
-| `GET /api/sports/{sport_id}/courts` | List courts for a sport | PLANNED — NOT IMPLEMENTED |
-| `GET /api/courts/{court_id}/availability` | Return the seven-day court calendar | PLANNED — NOT IMPLEMENTED |
-| `POST /api/bookings/preview` | Validate a requested interval and preview optional equipment | PLANNED — NOT IMPLEMENTED |
-| `POST /api/bookings` | Coordinate a concurrency-safe booking | PLANNED — NOT IMPLEMENTED |
-| `GET /api/bookings/mine` | List the authenticated student's bookings | PLANNED — NOT IMPLEMENTED |
-| `DELETE /api/bookings/{booking_id}` | Cancel the authenticated student's booking | PLANNED — NOT IMPLEMENTED |
-| WebSocket `/api/ws/calendar` | Deliver calendar changes | PLANNED — NOT IMPLEMENTED |
-
-## Shared booking request shape
-
-The shared model is implemented, but no booking route consumes it yet:
+## Booking request
 
 ```json
 {
@@ -84,4 +81,17 @@ The shared model is implemented, but no booking route consumes it yet:
 }
 ```
 
-`equipment` may be empty; quantities and player count must be positive integers. Extra fields, including a client-supplied booking owner, are rejected. Datetimes are normalized to UTC. This contract does not establish operating hours, duration limits, or other sport rules.
+The client cannot supply an owner. Datetimes must include offsets, are normalized to UTC, and must align to whole minutes for booking. Intervals are half-open. Equipment is optional; duplicate equipment IDs and non-positive quantities are rejected.
+
+| Method and route | Behavior |
+|---|---|
+| `POST /api/bookings/equipment-preview` | Authenticated/CSRF. Checks current configured stock for the requested interval without acquiring a booking lock or saving anything. |
+| `POST /api/bookings` | Authenticated/CSRF. Requires an `Idempotency-Key` header (16–128 characters). Runs E2 validation, E1 interval protection, and E3 transaction. Returns a committed reference only after MongoDB commits. |
+| `GET /api/bookings/mine` | Authenticated; returns only the current student's bookings and safe catalog labels. |
+| `POST /api/bookings/{booking_id}/cancel` | Authenticated/CSRF; cancels only the owner's future confirmed booking in a transaction. |
+
+Booking conflict, equipment shortage, unconfigured setup, invalid input, and database failure have distinct non-success responses. An equipment shortage does not silently remove requested items; the client must obtain the student's explicit consent and submit a court-only request.
+
+## Error and privacy behavior
+
+Authentication and registration request validation errors omit raw input values to avoid echoing credentials. Public calendar responses include states (`FREE`, `BOOKED`, `BLOCKED`) without owner details; `MY_BOOKING` is returned only after resolving an authenticated session. Student booking lists are owner-filtered.

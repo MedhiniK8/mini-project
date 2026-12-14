@@ -3,7 +3,7 @@
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from pydantic import field_validator
+from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -17,9 +17,20 @@ class Settings(BaseSettings):
     )
 
     mongodb_uri: str | None = None
-    mongodb_database: str = "sports_booking_dev"
+    mongodb_database: str = "mini-project"
     mongodb_connect_timeout_ms: int = 5000
     frontend_origin: str = "http://localhost:5173"
+    admin_api_token: SecretStr | None = None
+    session_lifetime_seconds: int = 28800
+    session_cookie_secure: bool = False
+    session_cookie_name: str = "sports_booking_session"
+
+    @field_validator("session_lifetime_seconds")
+    @classmethod
+    def session_lifetime_must_be_positive(cls, value: int) -> int:
+        if value <= 0:
+            raise ValueError("Session lifetime must be positive")
+        return value
 
     @field_validator("mongodb_uri", mode="before")
     @classmethod
@@ -33,6 +44,13 @@ class Settings(BaseSettings):
     def timeout_must_be_positive(cls, value: int) -> int:
         if value <= 0:
             raise ValueError("MongoDB connection timeout must be positive")
+        return value
+
+    @field_validator("admin_api_token", mode="before")
+    @classmethod
+    def empty_admin_token_is_unconfigured(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
         return value
 
     @field_validator("frontend_origin")

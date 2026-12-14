@@ -17,6 +17,28 @@ _USN_PATTERN = re.compile(
 )
 
 
+def validate_full_name_text(value: str) -> str:
+    allowed = all(char.isalpha() or char in " -'." for char in value)
+    if (
+        len(value) < 2
+        or len(value) > 100
+        or value != value.strip()
+        or "  " in value
+        or not allowed
+        or not any(char.isalpha() for char in value)
+    ):
+        raise ValueError(
+            "Enter a 2–100 character name using letters, spaces, hyphens, apostrophes or periods."
+        )
+    return value
+
+
+def validate_mobile_text(value: str) -> str:
+    if not re.fullmatch(r"[6-9][0-9]{9}", value):
+        raise ValueError("Mobile number must be a valid 10-digit Indian mobile number")
+    return value
+
+
 class RegistrationRequest(BaseModel):
     """Strict public payload for registering a student."""
 
@@ -32,17 +54,7 @@ class RegistrationRequest(BaseModel):
     @field_validator("full_name")
     @classmethod
     def validate_full_name(cls, value: str) -> str:
-        allowed = all(char.isalpha() or char in " -'." for char in value)
-        if (
-            value != value.strip()
-            or "  " in value
-            or not allowed
-            or not any(char.isalpha() for char in value)
-        ):
-            raise ValueError(
-                "Enter a 2–100 character name using letters, spaces, hyphens, apostrophes or periods."
-            )
-        return value
+        return validate_full_name_text(value)
 
     @field_validator("usn", mode="before")
     @classmethod
@@ -62,9 +74,9 @@ class RegistrationRequest(BaseModel):
     @field_validator("mobile_number", mode="before")
     @classmethod
     def validate_indian_mobile_number(cls, value: object) -> object:
-        if not isinstance(value, str) or not re.fullmatch(r"[6-9][0-9]{9}", value):
+        if not isinstance(value, str):
             raise ValueError("Mobile number must be a valid 10-digit Indian mobile number")
-        return value
+        return validate_mobile_text(value)
 
     @field_validator("password")
     @classmethod

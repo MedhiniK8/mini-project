@@ -1,24 +1,12 @@
 """MongoDB persistence operations for student registration."""
 
-import asyncio
 from datetime import datetime, timezone
 from typing import Any
-
-from argon2 import PasswordHasher, Type
 from pymongo import ASCENDING
 from pymongo.asynchronous.database import AsyncDatabase
 
 from app.contracts.registration import RegistrationRequest
-
-
-_PASSWORD_HASHER = PasswordHasher(
-    type=Type.ID,
-    time_cost=3,
-    memory_cost=65536,
-    parallelism=4,
-    hash_len=32,
-    salt_len=16,
-)
+from app.e3_persistence.passwords import hash_password
 
 
 def generated_student_email(usn: str) -> str:
@@ -47,10 +35,7 @@ async def create_student(
         name="uq_users_usn",
     )
 
-    password_hash = await asyncio.to_thread(
-        _PASSWORD_HASHER.hash,
-        registration.password.get_secret_value(),
-    )
+    password_hash = await hash_password(registration.password.get_secret_value())
     await users.insert_one(
         {
             "full_name": registration.full_name,

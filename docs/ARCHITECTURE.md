@@ -1,27 +1,29 @@
 # Architecture
 
-The backend is one FastAPI application with four internal engines. E4 is the HTTP boundary and coordinates the engines; it does not own locking algorithms, allocation rules, or persistence.
+The backend is one FastAPI application with four internal engines. E4 is the HTTP boundary and coordinates engines; it does not own locking algorithms, allocation rules, or persistence. One E1 registry and one calendar broadcaster are created per FastAPI application process.
 
 ## Engine responsibilities
 
-- **E1 — Concurrency (Operating Systems):** one shared `ConcurrencyService` will provide `acquire(interval, resource_id)`, `acquire_with_wait(interval, resource_id, timeout=3.0)`, and `release(token)`. M1–M4 and the M5 watchdog are not implemented; no lock is granted by this skeleton. FR-10, NFR-01, and NFR-04 depend on E1.
-- **E2 — Allocation & Conflict (Data Structures & Algorithms):** owns court operating-hour checks, seven-day availability, half-open interval containment, player-count checks, equipment availability previews, free/booked/blocked interval representation, splitting after booking, and merging after cancellation. E2 returns validation/availability results and does not perform synchronization or database writes. Business rules remain **TO BE FINALIZED**.
-- **E3 — Data Persistence (DBMS):** owns asynchronous MongoDB client lifecycle, student registration persistence, atomic booking transactions, unique slot-claim protection, transaction-safe equipment allocation, cancellation/inventory release, and future authentication persistence. Student registration writes and unique indexes are implemented; other repositories and writes are planned.
-- **E4 — Communication (Web & Networks):** owns HTTP routes, registration validation, future login/session handling, student catalog/calendar/booking/cancellation orchestration, HTTP error mapping, live updates, and logout. Student registration, health, and readiness routes are implemented. Email OTP/verification is not part of registration.
+- **E1 — Concurrency:** `InMemoryConcurrencyService` maintains court-specific half-open interval locks under one `asyncio.Lock`. It uses unique UUID tokens, a bounded FIFO waiter queue, a three-second default timeout, cancellation cleanup, and invalid-token protection. It is process-local; unique MongoDB minute claims enforce cross-process correctness.
+- **E2 — Allocation & Conflict:** builds seven local-day calendars from configured hours and authoritative reservations; splits intervals into FREE, BOOKED, MY_BOOKING, or BLOCKED; validates free interval containment, player limits, and equipment availability; and merges adjacent compatible intervals. No MongoDB access is performed in E2.
+- **E3 — Persistence:** uses official asynchronous PyMongo, creates idempotent indexes, initializes the six required sport documents, persists registration/authentication, reads catalogs and calendars, and owns atomic booking/cancellation transaction code, minute claims, and equipment allocations.
+- **E4 — Communication:** exposes public catalog/calendar routes and authenticated profile, password, booking, and cancellation routes. It validates CSRF and same-origin requests, calls E2 before E1, calls E3 while holding an E1 lock, releases locks in `finally`, and publishes calendar changes only after commit.
 
-## Planned booking control flow
+## Booking control flow
 
-1. E4 authenticates the student and parses the shared `BookingRequest`.
-2. E4 asks E2 for preliminary validation.
-3. E4 acquires an E1 lock for the court and interval.
-4. E4 asks E3 to create the booking and related allocations in one transaction.
-5. E4 releases the lock, then asks E2 to synchronize derived availability.
-6. E4 returns confirmation and publishes a live calendar update.
+1. E4 authenticates the student from an opaque server-side session cookie.
+2. E2/E4 checks the selected court, local seven-day window, currently FREE interval, and configured player rules.
+3. E4 acquires the court interval lock in E1 with a bounded wait.
+4. E3 revalidates facility configuration in MongoDB and atomically inserts the booking, every UTC minute claim, and requested equipment-unit claims in one transaction.
+5. E4 releases the lock in `finally`. Availability is rebuilt from committed MongoDB state, so no derived cache invalidation is required.
+6. E4 publishes a best-effort WebSocket notification after commit. Clients also poll every five seconds so other processes remain visible.
 
-Failure paths, idempotency, lock recovery, notification delivery, and final business rules are **TO BE FINALIZED**. No steps above are implemented by this skeleton.
+Equipment uses unit-minute claims with a unique `(equipment_id, slot_date, minute_index, unit_index)` index. The transaction selects unit indices free for every minute in the requested interval. A final shortage aborts the transaction and returns an explicit equipment-unavailable response.
 
-## Time and identity policy
+## Time, identity, and limits
 
-Intervals are non-empty, half-open `[start, end)` intervals. Inputs must include a timezone offset and are normalized to UTC in the shared contract. Court, sport, booking, and equipment public identities use UUIDs; user identity is a campus-style string and is supplied by future server-side authentication context, never by a booking request.
+Intervals are non-empty, half-open `[start, end)` intervals with offset-aware inputs normalized to UTC. Booking boundaries must be whole minutes. Cross-midnight bookings are rejected in the court's local timezone; minute claims use UTC dates and minute indexes. Courts require an IANA timezone and configured local opening/closing times. Overnight opening hours are not supported.
 
-The database/repository boundary will explicitly serialize UUIDs to a chosen MongoDB representation and deserialize them back to domain UUIDs. ObjectId is not a public API identity.
+Public sport, court, booking, and equipment identifiers are UUID strings. Student ownership is derived from the authenticated USN, never supplied in the booking body.
+
+The implementation requires a MongoDB deployment supporting multi-document transactions. E1 is not a distributed lock, so E3 unique claims remain authoritative. No real Atlas connectivity or transaction run has been verified in this workspace.
