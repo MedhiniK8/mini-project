@@ -22,6 +22,7 @@ from app.e2_allocation import (
 )
 from app.e3_persistence.authentication import get_session
 from app.e3_persistence.bookings import (
+    BookingBlocked,
     BookingConflict,
     BookingNotFound,
     BookingSetupIncomplete,
@@ -101,7 +102,6 @@ async def _validate_selection(
         if (
             interval.start <= request.interval.start
             and interval.end >= request.interval.end
-            and entry["status"] in {CalendarStatus.FREE.value, CalendarStatus.MY_BOOKING.value}
         ):
             selected = CalendarEntry(
                 start=interval.start,
@@ -109,10 +109,23 @@ async def _validate_selection(
                 status=CalendarStatus(entry["status"]),
             )
             break
-    if selected is None or selected.status is not CalendarStatus.FREE:
+    if selected is None:
         raise HTTPException(
             status_code=409,
             detail={"code": "court_unavailable", "message": "The selected interval is no longer free."},
+        )
+    if selected.status is CalendarStatus.BLOCKED:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "court_blocked",
+                "message": "This interval is blocked by facility administration.",
+            },
+        )
+    if selected.status is not CalendarStatus.FREE:
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "court_booked", "message": "This court interval is already booked."},
         )
     try:
         validate_selected_free_interval(request.interval, selected)
@@ -237,6 +250,14 @@ async def create_student_booking(
             user["usn"],
             idempotency_key,
         )
+    except BookingBlocked as error:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "court_blocked",
+                "message": "This interval is blocked by facility administration.",
+            },
+        ) from error
     except BookingConflict as error:
         raise HTTPException(
             status_code=409,

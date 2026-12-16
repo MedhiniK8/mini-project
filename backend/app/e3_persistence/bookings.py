@@ -17,6 +17,10 @@ class BookingConflict(Exception):
     """Raised when a requested court interval is no longer available."""
 
 
+class BookingBlocked(BookingConflict):
+    """Raised when an administrator has blocked the requested court interval."""
+
+
 class EquipmentUnavailable(Exception):
     """Raised when requested equipment cannot be reserved in full."""
 
@@ -189,7 +193,7 @@ async def _check_booking_configuration(
         session=session,
     )
     if blocked is not None:
-        raise BookingConflict
+        raise BookingBlocked
     timezone_name = court["timezone"]
     zone = ZoneInfo(timezone_name)
     local_start = start.astimezone(zone)
