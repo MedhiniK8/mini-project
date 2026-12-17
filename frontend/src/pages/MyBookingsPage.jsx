@@ -32,13 +32,16 @@ export default function MyBookingsPage() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [cancelling, setCancelling] = useState("");
+  const [confirmingCancellation, setConfirmingCancellation] = useState("");
 
   const loadBookings = useCallback(async () => {
     try {
       setBookings(await apiRequest("/api/bookings/mine"));
       setError("");
+      return true;
     } catch (requestError) {
       setError(requestError.message);
+      return false;
     } finally {
       setLoading(false);
     }
@@ -52,6 +55,7 @@ export default function MyBookingsPage() {
 
   async function cancel(bookingId) {
     setCancelling(bookingId);
+    setConfirmingCancellation("");
     setError("");
     setNotice("");
     try {
@@ -59,8 +63,10 @@ export default function MyBookingsPage() {
         method: "POST",
         csrfToken,
       });
-      await loadBookings();
-      setNotice("Booking cancelled. Your reservation list has been updated.");
+      const refreshed = await loadBookings();
+      setNotice(refreshed
+        ? "Booking cancelled. Your reservation list has been updated."
+        : "Booking cancellation was confirmed, but the list could not be refreshed. Please retry shortly.");
     } catch (requestError) {
       setError(requestError.message);
     } finally {
@@ -87,6 +93,7 @@ export default function MyBookingsPage() {
         {loading && <p role="status">Loading your bookings…</p>}
         {!loading && (
           <div className="booking-stats" aria-label="Booking counts">
+            <div className="booking-stat"><span>Total bookings</span><strong>{bookings.length}</strong></div>
             <div className="booking-stat"><span>Current &amp; upcoming</span><strong>{activeCount}</strong></div>
             <div className="booking-stat"><span>Cancelled</span><strong>{cancelledCount}</strong></div>
             <div className="booking-stat"><span>Past / completed</span><strong>{pastCount}</strong></div>
@@ -114,6 +121,7 @@ export default function MyBookingsPage() {
                     <dl className="booking-summary">
                       <div><dt>Date</dt><dd>{formatDate(booking.start)}</dd></div>
                       <div><dt>Time</dt><dd>{formatTime(booking.start)}–{formatTime(booking.end)}</dd></div>
+                      <div><dt>Duration</dt><dd>{Math.round((new Date(booking.end) - new Date(booking.start)) / 60000)} min</dd></div>
                       <div><dt>Players</dt><dd>{booking.player_count}</dd></div>
                       <div>
                         <dt>Equipment</dt>
@@ -125,14 +133,15 @@ export default function MyBookingsPage() {
                       </div>
                     </dl>
                     {booking.status === "confirmed" && new Date(booking.start) > now && (
-                      <button
-                        className="button button-danger"
-                        type="button"
-                        disabled={cancelling === booking.booking_id}
-                        onClick={() => cancel(booking.booking_id)}
-                      >
-                        {cancelling === booking.booking_id ? "Cancelling…" : "Cancel booking"}
-                      </button>
+                      confirmingCancellation === booking.booking_id ? (
+                        <div className="cancel-confirmation" role="group" aria-label="Confirm booking cancellation">
+                          <span>Cancel this booking?</span>
+                          <button className="button button-danger" type="button" disabled={cancelling === booking.booking_id} onClick={() => cancel(booking.booking_id)}>{cancelling === booking.booking_id ? "Cancelling…" : "Confirm cancellation"}</button>
+                          <button className="button button-outline" type="button" disabled={cancelling === booking.booking_id} onClick={() => setConfirmingCancellation("")}>Keep booking</button>
+                        </div>
+                      ) : (
+                        <button className="button button-danger" type="button" disabled={cancelling === booking.booking_id} onClick={() => setConfirmingCancellation(booking.booking_id)}>Cancel booking</button>
+                      )
                     )}
                   </article>
                 ))}
