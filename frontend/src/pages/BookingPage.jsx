@@ -156,6 +156,54 @@ function minuteOfDay(instant, timezone) {
   return hour * 60 + minute;
 }
 
+function intervalStyle(start, end, timezone) {
+  const minuteStart = minuteOfDay(start, timezone);
+  const minuteEnd = minuteOfDay(end, timezone);
+  return {
+    left: `${Math.max(0, ((minuteStart - 360) / 840) * 100)}%`,
+    width: `${Math.max(0.55, ((minuteEnd - minuteStart) / 840) * 100)}%`,
+  };
+}
+
+function AvailabilityMatrix({ days, timezone, selectedDate, now, onSelectDate, onSelectInterval }) {
+  const timeMarkers = ["06", "08", "10", "12", "14", "16", "18", "20"];
+  return (
+    <div className="availability-matrix" role="table" aria-label={`Seven-day court availability in ${timezone}`}>
+      <div className="availability-matrix-head" role="row">
+        <span role="columnheader">Date</span>
+        <div className="matrix-hours" role="columnheader" aria-label="Time of day">
+          {timeMarkers.map((hour) => <span key={hour}>{hour}:00</span>)}
+        </div>
+      </div>
+      {days.map((day) => (
+        <div className={`availability-row ${selectedDate === day.date ? "availability-row-selected" : ""}`} role="row" key={day.date}>
+          <div className="availability-date-cell" role="rowheader">
+              <button type="button" role="tab" aria-selected={selectedDate === day.date} aria-pressed={selectedDate === day.date} onClick={() => onSelectDate(day.date)}>
+              <strong>{new Intl.DateTimeFormat(undefined, { weekday: "short", timeZone: timezone }).format(new Date(`${day.date}T12:00:00`))}</strong>
+              <span>{new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", timeZone: timezone }).format(new Date(`${day.date}T12:00:00`))}</span>
+            </button>
+          </div>
+          <div className={`availability-track ${!day.configured ? "availability-track-closed" : ""}`} role="cell" aria-label={`${day.date} availability`}>
+            {!day.configured && <span className="availability-closed-label">Hours not configured</span>}
+            {day.configured && day.intervals.map((interval) => {
+              if (interval.status === "FREE") {
+                const state = freeIntervalState(interval, day.date, timezone, now);
+                const position = intervalStyle(state.past ? interval.start : state.interval.start, interval.end, timezone);
+                if (state.past) {
+                  return <div className="calendar-interval interval-past" key={`${interval.start}-${interval.end}`} style={position} aria-label={`Past ${timeInZone(interval.start, timezone)} to ${timeInZone(interval.end, timezone)}`}><span>{timeInZone(interval.start, timezone)}–{timeInZone(interval.end, timezone)}</span><strong>PAST</strong></div>;
+                }
+                return <button type="button" className="calendar-interval interval-free" key={`${state.interval.start}-${interval.end}`} style={position} onClick={() => onSelectInterval(state.interval, day.date)} aria-label={`Free ${timeInZone(state.interval.start, timezone)} to ${timeInZone(interval.end, timezone)} on ${day.date}`}><span>{timeInZone(state.interval.start, timezone)}–{timeInZone(interval.end, timezone)}</span><strong>FREE</strong></button>;
+              }
+              return <div className={`calendar-interval interval-${interval.status.toLowerCase().replace("_", "-")}`} key={`${interval.start}-${interval.end}`} style={intervalStyle(interval.start, interval.end, timezone)} aria-label={`${interval.status.replace("_", " ")} ${timeInZone(interval.start, timezone)} to ${timeInZone(interval.end, timezone)} on ${day.date}`}><span>{timeInZone(interval.start, timezone)}–{timeInZone(interval.end, timezone)}</span><strong>{interval.status.replace("_", " ")}</strong></div>;
+            })}
+          </div>
+        </div>
+      ))}
+      <div className="availability-axis" aria-hidden="true"><span />{timeMarkers.map((hour) => <span key={hour}>{hour}:00</span>)}</div>
+    </div>
+  );
+}
+
 function localDateInZone(instant, timezone) {
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone: timezone,
@@ -498,12 +546,12 @@ export default function BookingPage() {
     openDetails(interval);
   }, [user, selectedDay, searchParams]);
 
-  function openDetails(interval) {
+  function openDetails(interval, intervalDate = selectedDate) {
     if (uncertainOutcome || working) {
       setError("Resolve the previous booking request before choosing another interval.");
       return;
     }
-    const available = freeIntervalState(interval, selectedDate, calendar.timezone, new Date());
+    const available = freeIntervalState(interval, intervalDate, calendar.timezone, new Date());
     if (available.past) {
       setError("That free interval has already elapsed. Refresh the calendar and choose a future interval.");
       refreshCalendar().catch((requestError) => {
@@ -512,11 +560,12 @@ export default function BookingPage() {
       return;
     }
     interval = available.interval;
+    setSelectedDate(intervalDate);
     if (!user) {
       const params = new URLSearchParams({
         sport_id: sportId,
         court_id: courtId,
-        date: selectedDate,
+        date: intervalDate,
         start: interval.start,
         end: interval.end,
       });
@@ -925,84 +974,13 @@ export default function BookingPage() {
             )}
             {calendar?.days?.length > 0 && (
               <>
-                <div className="calendar-date-tabs" role="tablist" aria-label="Choose a date">
-                  {calendar.days.map((day) => (
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={selectedDate === day.date}
-                      className={selectedDate === day.date ? "active" : ""}
-                      key={day.date}
-                      onClick={() => setSelectedDate(day.date)}
-                    >
-                      <span>{new Intl.DateTimeFormat(undefined, { weekday: "short", timeZone: calendar.timezone }).format(new Date(`${day.date}T12:00:00`))}</span>
-                      <strong>{day.date.slice(8)}</strong>
-                    </button>
-                  ))}
+                <div className="calendar-legend" aria-label="Calendar status legend">
+                  <span><i className="legend-free" />Free</span><span><i className="legend-booked" />Booked</span><span><i className="legend-mine" />My booking</span><span><i className="legend-blocked" />Blocked</span><span><i className="legend-past" />Past</span>
                 </div>
-                {!selectedDay?.configured && (
-                  <p className="setup-notice">Operating hours are not configured for this date.</p>
-                )}
-                {selectedDay?.configured && (
-                  <>
-                  <div className="calendar-legend" aria-label="Calendar status legend">
-                    <span><i className="legend-free" />Free</span><span><i className="legend-booked" />Booked</span><span><i className="legend-mine" />My booking</span><span><i className="legend-blocked" />Blocked</span><span><i className="legend-past" />Past</span>
-                  </div>
-                  <div className="availability-scale" aria-hidden="true"><span>06:00</span><span>08:00</span><span>10:00</span><span>12:00</span><span>14:00</span><span>16:00</span><span>18:00</span><span>20:00</span></div>
-                  <div className="availability-track" aria-label={`Availability from ${selectedDay.date} in ${calendar.timezone}`}>
-                    {selectedDay.intervals.map((interval) => {
-                      if (interval.status === "FREE") {
-                        const state = freeIntervalState(
-                          interval,
-                          selectedDay.date,
-                          calendar.timezone,
-                          calendarNow,
-                        );
-                        const displayInterval = state.interval;
-                        const start = minuteOfDay(state.past ? interval.start : displayInterval.start, calendar.timezone);
-                        const end = minuteOfDay(interval.end, calendar.timezone);
-                        const position = { left: `${Math.max(0, ((start - 360) / 840) * 100)}%`, width: `${Math.max(0.55, ((end - start) / 840) * 100)}%` };
-                        if (state.past) {
-                          return (
-                            <div className="calendar-interval interval-past"
-                              key={`${interval.start}-${interval.end}`}
-                              style={position}
-                              aria-label={`Past ${timeInZone(interval.start, calendar.timezone)} to ${timeInZone(interval.end, calendar.timezone)}`}
-                            >
-                              <span>{timeInZone(interval.start, calendar.timezone)}–{timeInZone(interval.end, calendar.timezone)}</span>
-                              <strong>PAST</strong>
-                            </div>
-                          );
-                        }
-                        return (
-                          <button type="button" className="calendar-interval interval-free"
-                            key={`${displayInterval.start}-${displayInterval.end}`}
-                            style={position}
-                            onClick={() => openDetails(displayInterval)}
-                            aria-label={`Free ${timeInZone(displayInterval.start, calendar.timezone)} to ${timeInZone(displayInterval.end, calendar.timezone)}`}
-                          >
-                            <span>{timeInZone(displayInterval.start, calendar.timezone)}–{timeInZone(displayInterval.end, calendar.timezone)}</span>
-                            <strong>FREE</strong>
-                          </button>
-                        );
-                      }
-                      return (
-                        <div className={`calendar-interval interval-${interval.status.toLowerCase().replace("_", "-")}`}
-                          key={`${interval.start}-${interval.end}`}
-                          style={{ left: `${Math.max(0, ((minuteOfDay(interval.start, calendar.timezone) - 360) / 840) * 100)}%`, width: `${Math.max(0.55, ((minuteOfDay(interval.end, calendar.timezone) - minuteOfDay(interval.start, calendar.timezone)) / 840) * 100)}%` }}
-                          aria-label={`${interval.status.replace("_", " ")} ${timeInZone(interval.start, calendar.timezone)} to ${timeInZone(interval.end, calendar.timezone)}`}
-                        >
-                          <span>{timeInZone(interval.start, calendar.timezone)}–{timeInZone(interval.end, calendar.timezone)}</span>
-                          <strong>{interval.status.replace("_", " ")}</strong>
-                        </div>
-                      );
-                    })}
-                    {selectedDay.intervals.length === 0 && <p>No operating hours are configured.</p>}
-                  </div>
-                  <div className="calendar-time-labels" aria-hidden="true"><span>06</span><span>08</span><span>10</span><span>12</span><span>14</span><span>16</span><span>18</span><span>20</span></div>
-                  <p className="calendar-minute-note">Intervals can be selected and adjusted by the minute.</p>
-                  </>
-                )}
+                <div className="availability-matrix-scroll">
+                  <AvailabilityMatrix days={calendar.days} timezone={calendar.timezone} selectedDate={selectedDate} now={calendarNow} onSelectDate={setSelectedDate} onSelectInterval={openDetails} />
+                </div>
+                <p className="calendar-minute-note">Intervals can be selected and adjusted by the minute.</p>
               </>
             )}
           </section>
@@ -1235,7 +1213,7 @@ export default function BookingPage() {
                 )}
                 <div className="modal-actions">
                   <button className="button button-outline" type="button" onClick={editDetails} disabled={working || uncertainOutcome}>Back / Edit Details</button>
-                  <button className="button" type="button" onClick={confirmBooking} disabled={working || equipmentChoice}>
+                  <button className="button button-accent" type="button" onClick={confirmBooking} disabled={working || equipmentChoice}>
                     {working ? "Confirming…" : uncertainOutcome ? "Retry Confirmation" : "Confirm Booking"}
                   </button>
                 </div>

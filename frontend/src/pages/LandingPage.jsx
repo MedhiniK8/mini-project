@@ -118,42 +118,26 @@ export default function LandingPage() {
               <button className="button button-light" type="button" onClick={scrollToExplore}>Explore Sports</button>
             </div>
           </div>
-          <aside className="hero-side-note" aria-label="Booking highlights">
-            <span className="hero-side-index">01 <i /> 06</span>
-            <strong>Your game.<br />Your time.</strong>
-            <span>Live availability · Minute-level booking</span>
+          <aside className="hero-booking-card" aria-label={user ? "Upcoming booking" : "Start a booking"} aria-live="polite">
+            <div className="hero-booking-heading"><p className="eyebrow">{user ? "NEXT MATCH" : "START YOUR BOOKING"}</p>
+              {bookingState === "ready" && nextBooking && <span className={`booking-status status-${nextBooking.status}`}>{nextBooking.status}</span>}
+            </div>
+            {user && bookingState === "loading" && <p role="status">Loading your upcoming booking…</p>}
+            {user && bookingState === "unavailable" && <p role="status">Your booking information is temporarily unavailable.</p>}
+            {user && bookingState === "ready" && nextBooking && (
+              <>
+                <h2>{nextBooking.sport} · {resourceLabel(nextBooking.sport, nextBooking.court_number)}</h2>
+                <p>{formatDate(nextBooking.start)}</p>
+                <p>{formatTime(nextBooking.start)}–{formatTime(nextBooking.end)}</p>
+              </>
+            )}
+            {user && bookingState === "ready" && !nextBooking && <><h2>No upcoming bookings</h2><p>Book a court and get your next game started.</p></>}
+            {!user && <><h2>Your next game<br />starts here.</h2><p>Choose a sport, then find a free interval.</p></>}
+            <Link className="button button-small" to={user && nextBooking ? "/my-bookings" : "/booking"}>
+              {user && nextBooking ? "View My Bookings" : "Book a court"}<span aria-hidden="true">→</span>
+            </Link>
           </aside>
         </section>
-
-        {user && (
-          <section className="next-booking-section" aria-labelledby="next-booking-title">
-            <div className="next-booking-card">
-              <div>
-                <p className="eyebrow">YOUR NEXT GAME</p>
-                <h2 id="next-booking-title">Next booking</h2>
-              </div>
-              {bookingState === "loading" && <p role="status">Loading your bookings…</p>}
-              {bookingState === "unavailable" && <p role="status">Your booking information is temporarily unavailable.</p>}
-              {bookingState === "ready" && nextBooking && (
-                <div className="next-booking-details">
-                  <strong>{nextBooking.sport} · {resourceLabel(nextBooking.sport, nextBooking.court_number)}</strong>
-                  <span>{formatDate(nextBooking.start)}</span>
-                  <span>{formatTime(nextBooking.start)}–{formatTime(nextBooking.end)}</span>
-                  <span className={`booking-status status-${nextBooking.status}`}>{nextBooking.status}</span>
-                </div>
-              )}
-              {bookingState === "ready" && !nextBooking && (
-                <div>
-                  <p>No upcoming bookings.</p>
-                  <p>Book a court and get your next game started.</p>
-                </div>
-              )}
-              <Link className="button button-small" to={nextBooking ? "/my-bookings" : "/booking"}>
-                {nextBooking ? "View My Bookings" : "Book a court"}
-              </Link>
-            </div>
-          </section>
-        )}
 
         <section className="explore-section" id="explore">
           <div className="section-heading">
