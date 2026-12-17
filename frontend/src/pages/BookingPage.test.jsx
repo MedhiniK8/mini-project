@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { AuthProvider } from "../auth.jsx";
 import LoginPage from "./LoginPage.jsx";
@@ -10,7 +10,15 @@ const courtId = "22222222-2222-4222-8222-222222222222";
 const equipmentId = "33333333-3333-4333-8333-333333333333";
 
 function response(body, status = 200) {
-  return { ok: status >= 200 && status < 300, status, json: async () => body };
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    text: async () => JSON.stringify(body),
+  };
+}
+
+function rawResponse(body, status = 200) {
+  return { ok: status >= 200 && status < 300, status, text: async () => body };
 }
 
 function setupFetch({
@@ -23,6 +31,9 @@ function setupFetch({
   intervalStart,
   intervalEnd,
   bookingResponses = [],
+  calendarResponses = [],
+  calendarFailsAfterBooking = false,
+  authMeResponse,
 } = {}) {
   const now = new Date();
   const todayParts = new Intl.DateTimeFormat("en-CA", {
@@ -53,9 +64,12 @@ function setupFetch({
     })) : [],
   };
   let bookingResponseIndex = 0;
+  let calendarResponseIndex = 0;
+  let bookingWasAttempted = false;
   const fetch = vi.fn(async (request, options = {}) => {
     const url = new URL(String(request));
     if (url.pathname === "/api/auth/me") {
+      if (authMeResponse) return authMeResponse;
       return response({
         csrf_token: "test-csrf-token",
         user: { full_name: "Mira Reddy", usn: "01fe26bcs001", email: "student@gmail.com" },
@@ -97,7 +111,15 @@ function setupFetch({
       if (equipmentRequestFails) throw new Error("Equipment catalog is unavailable.");
       return response(withEquipment ? [{ equipment_id: equipmentId, name: "Basketball" }] : []);
     }
-    if (url.pathname === `/api/courts/${courtId}/calendar`) return response(calendar);
+    if (url.pathname === `/api/courts/${courtId}/calendar`) {
+      if (calendarFailsAfterBooking && bookingWasAttempted) {
+        return response({ detail: "Database connection details are private." }, 503);
+      }
+      const next = calendarResponses[calendarResponseIndex++];
+      if (next instanceof Error) throw next;
+      if (next) return next;
+      return response(calendar);
+    }
     if (url.pathname === "/api/bookings/equipment-preview") {
       return response({
         equipment: [{
@@ -110,8 +132,10 @@ function setupFetch({
       });
     }
     if (url.pathname === "/api/bookings" && options.method === "POST") {
+      bookingWasAttempted = true;
       const next = bookingResponses[bookingResponseIndex++];
       if (next instanceof Error) throw next;
+      if (next?.response) return next.response;
       if (next) return response(next.body, next.status);
       return response({
         booking_id: "44444444-4444-4444-8444-444444444444",
@@ -138,8 +162,22 @@ function renderBooking() {
   );
 }
 
+async function openBookingDetails() {
+  await screen.findAllByRole("tab");
+  fireEvent.click(screen.getAllByRole("tab")[2]);
+  fireEvent.click(await screen.findByRole("button", { name: /free 12:00 to 13:00/i }));
+  return screen.findByRole("heading", { name: "Booking Details" });
+}
+
+async function openBookingConfirmation() {
+  await openBookingDetails();
+  fireEvent.click(screen.getByRole("button", { name: "Next" }));
+  return screen.findByRole("heading", { name: "Confirm Booking" });
+}
+
 afterEach(() => {
   cleanup();
+  window.sessionStorage.clear();
   vi.unstubAllGlobals();
 });
 
@@ -197,6 +235,7 @@ describe("booking flow", () => {
     fireEvent.click(await screen.findByRole("button", { name: /free 12:00 to 13:00/i }));
     expect(await screen.findByRole("heading", { name: "Booking Details" })).toBeInTheDocument();
     expect(screen.getByText(/optional equipment could not be loaded/i)).toBeInTheDocument();
+    expect(screen.queryByText("No equipment types are configured.")).not.toBeInTheDocument();
   });
 
   it("reports missing facility timezone instead of waiting indefinitely", async () => {
@@ -339,6 +378,204 @@ describe("booking flow", () => {
     expect(screen.getByText("Player count is outside the configured limit.")).toBeInTheDocument();
   });
 
+  it.each([
+    ["court_booked", "This court interval is already booked."],
+    ["court_blocked", "This interval is blocked by facility administration."],
+    ["court_unavailable", "This time interval is no longer available. Refresh and choose another."],
+  ])("shows %s errors inside the confirmation dialog", async (code, message) => {
+    setupFetch({
+      bookingResponses: [{
+        body: { detail: { code, message } },
+        status: 409,
+      }],
+    });
+    renderBooking();
+
+    await openBookingConfirmation();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Booking" }));
+
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(message);
+  });
+
+  it("maps plain player-capacity errors to the player-count input", async () => {
+    setupFetch({
+      bookingResponses: [{
+        body: { detail: "Player count exceeds the selected court's capacity." },
+        status: 422,
+      }],
+    });
+    renderBooking();
+
+    await openBookingConfirmation();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Booking" }));
+
+    await screen.findByRole("heading", { name: "Booking Details" });
+    const players = screen.getByRole("spinbutton");
+    expect(players).toHaveAttribute("aria-invalid", "true");
+    expect(players).toHaveAttribute("aria-describedby", "booking-player-count-error");
+    expect(within(screen.getByRole("dialog")).getByText(
+      "Player count exceeds the selected court's capacity.",
+    )).toBeInTheDocument();
+  });
+
+  it("maps equipment quantity validation beside the equipment control", async () => {
+    setupFetch({
+      withEquipment: true,
+      bookingResponses: [{
+        body: {
+          detail: [{
+            loc: ["body", "equipment", 0, "quantity"],
+            msg: "Input should be a valid integer.",
+            type: "int_type",
+          }],
+        },
+        status: 422,
+      }],
+    });
+    renderBooking();
+
+    await openBookingDetails();
+    fireEvent.change(screen.getByLabelText("Basketball quantity"), { target: { value: "1.5" } });
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm Booking" }));
+
+    await screen.findByRole("heading", { name: "Booking Details" });
+    const equipmentInput = screen.getByLabelText("Basketball quantity");
+    expect(equipmentInput).toHaveAttribute("aria-invalid", "true");
+    expect(equipmentInput).toHaveAttribute("aria-describedby", "booking-equipment-error");
+    expect(within(screen.getByRole("dialog")).getByText("Input should be a valid integer.")).toBeInTheDocument();
+  });
+
+  it("reports booking-window rejections in the open dialog", async () => {
+    setupFetch({
+      bookingResponses: [{
+        body: { detail: "Bookings are limited to the current day and next six days." },
+        status: 422,
+      }],
+    });
+    renderBooking();
+
+    await openBookingConfirmation();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Booking" }));
+
+    expect(within(await screen.findByRole("dialog")).getByRole("alert")).toHaveTextContent(
+      "Bookings are limited to the current day and next six days.",
+    );
+  });
+
+  it("offers a court-only retry when equipment becomes unavailable at commit time", async () => {
+    const { fetch } = setupFetch({
+      withEquipment: true,
+      bookingResponses: [
+        {
+          body: {
+            detail: {
+              code: "equipment_unavailable",
+              message: "Requested equipment is no longer available.",
+            },
+          },
+          status: 409,
+        },
+        {
+          body: {
+            booking_id: "44444444-4444-4444-8444-444444444444",
+            reference: "SB-ABCDE12345",
+            status: "confirmed",
+          },
+          status: 201,
+        },
+      ],
+    });
+    renderBooking();
+
+    await openBookingDetails();
+    fireEvent.change(screen.getByLabelText("Basketball quantity"), { target: { value: "1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm Booking" }));
+
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/unavailable for this interval/i)).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Proceed Without Equipment" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Confirm Booking" }));
+
+    expect(await screen.findByText("SB-ABCDE12345")).toBeInTheDocument();
+    const requests = fetch.mock.calls.filter(([request, options]) => (
+      new URL(String(request)).pathname === "/api/bookings" && options.method === "POST"
+    ));
+    expect(JSON.parse(requests[1][1].body).equipment).toEqual([]);
+  });
+
+  it("communicates CSRF failures without hiding them behind the confirmation modal", async () => {
+    setupFetch({
+      bookingResponses: [{
+        body: { detail: "The request could not be verified." },
+        status: 403,
+      }],
+    });
+    renderBooking();
+
+    await openBookingConfirmation();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Booking" }));
+
+    expect(within(await screen.findByRole("dialog")).getByRole("alert")).toHaveTextContent(
+      "The request could not be verified. Refresh the page and try again; if the problem continues, sign in again.",
+    );
+  });
+
+  it("shows a calendar refresh failure alongside a booking conflict in the modal", async () => {
+    setupFetch({
+      calendarFailsAfterBooking: true,
+      bookingResponses: [{
+        body: {
+          detail: {
+            code: "booking_conflict",
+            message: "The court interval was just booked.",
+          },
+        },
+        status: 409,
+      }],
+    });
+    renderBooking();
+
+    await openBookingConfirmation();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Booking" }));
+
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/court interval was just booked/i)).toBeInTheDocument();
+    expect(within(dialog).getByText(/court availability could not be loaded or refreshed/i)).toBeInTheDocument();
+  });
+
+  it("handles non-JSON backend failures without exposing response contents", async () => {
+    setupFetch({
+      bookingResponses: [{
+        response: rawResponse("private database connection string", 503),
+      }],
+    });
+    renderBooking();
+
+    await openBookingConfirmation();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Booking" }));
+
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(
+      "The booking service is temporarily unavailable. The result may be unknown; retry this same confirmation to check safely.",
+    )).toBeInTheDocument();
+    expect(within(dialog).queryByText(/private database connection string/i)).not.toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Retry Confirmation" })).toBeInTheDocument();
+  });
+
+  it("reports an authentication service failure during session restoration", async () => {
+    setupFetch({
+      authMeResponse: response({ detail: "Internal server diagnostics." }, 503),
+    });
+    renderBooking();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Your session could not be verified. Please retry before booking.",
+    );
+  });
+
   it("uses a different idempotency key when the corrected booking payload changes", async () => {
     const { fetch } = setupFetch({
       bookingResponses: [
@@ -413,6 +650,9 @@ describe("booking flow", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Confirm Booking" }));
 
     expect(await screen.findByRole("heading", { name: "Log in" })).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Your session expired. Sign in again to continue your booking.",
+    );
     const originalRequest = fetch.mock.calls.find(([request, options]) => (
       new URL(String(request)).pathname === "/api/bookings" && options.method === "POST"
     ));

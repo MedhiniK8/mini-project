@@ -12,18 +12,31 @@ function validationField(location) {
   if (path.some((part) => ["start", "start_time", "startTime"].includes(part))) return "startTime";
   if (path.some((part) => ["end", "end_time", "endTime"].includes(part))) return "endTime";
   if (path.includes("player_count") || path.includes("playerCount")) return "playerCount";
-  if (path.includes("equipment") || path.includes("quantity")) return "equipment";
+  if (path.includes("equipment") || path.includes("equipment_id") || path.includes("quantity")) return "equipment";
+  return null;
+}
+
+function inferredValidationField(message) {
+  const normalized = message.toLowerCase();
+  if (normalized.includes("player count") || normalized.includes("capacity")) return "playerCount";
+  if (normalized.includes("equipment") || normalized.includes("quantity")) return "equipment";
+  if (normalized.includes("start time") || normalized.includes("start must")) return "startTime";
+  if (normalized.includes("end time") || normalized.includes("end must")) return "endTime";
   return null;
 }
 
 function validationSummary(error) {
-  if (!Array.isArray(error.detail)) return null;
   const fields = {};
   const unassigned = [];
-  for (const issue of error.detail) {
+  const issues = Array.isArray(error.detail)
+    ? error.detail
+    : typeof error.detail === "string"
+      ? [{ msg: error.detail }]
+      : [];
+  for (const issue of issues) {
     const message = issue?.msg;
     if (!message) continue;
-    const field = validationField(issue.loc);
+    const field = validationField(issue.loc) || inferredValidationField(message);
     if (field) fields[field] = fields[field] ? `${fields[field]} ${message}` : message;
     else unassigned.push(message);
   }
@@ -32,8 +45,71 @@ function validationSummary(error) {
     fields,
     message: unassigned.length
       ? unassigned.join(" ")
-      : "Please correct the highlighted booking details.",
+      : Object.keys(fields).length
+        ? "Please correct the highlighted booking details."
+        : "",
   };
+}
+
+function requestErrorMessage(error, context = "booking") {
+  const detail = error?.detail;
+  const code = detail?.code;
+  const backendMessage = typeof detail === "string"
+    ? detail
+    : typeof detail?.message === "string"
+      ? detail.message
+      : null;
+  const codeMessages = {
+    court_blocked: "This interval is blocked by facility administration.",
+    court_booked: "This court interval is already booked.",
+    court_unavailable: "This time interval is no longer available. Refresh and choose another.",
+    booking_conflict: "This court interval was just booked. Refresh and choose another interval.",
+    booking_busy: "The booking service is busy. Please try again.",
+    equipment_unavailable: "The requested equipment is no longer available for this interval.",
+    idempotency_conflict: "This request key is already associated with a different booking.",
+    session_expired: "Your session expired. Sign in again to continue.",
+    calendar_data_invalid: "Court availability is temporarily inconsistent. Please try again later.",
+  };
+  if (error?.status >= 500) {
+    if (code && codeMessages[code]) return codeMessages[code];
+    if (context === "calendar") return "Court availability could not be loaded or refreshed. Please try again.";
+    if (context === "equipment") return "The equipment catalog is temporarily unavailable.";
+    if (context === "equipment-preview") return "Equipment availability could not be verified. Please try again.";
+    if (context === "booking-commit") {
+      return "The booking service is temporarily unavailable. The result may be unknown; retry this same confirmation to check safely.";
+    }
+    if (context === "catalog") return "Sports and court information are temporarily unavailable.";
+    return "The booking request could not be completed because a service is temporarily unavailable.";
+  }
+  if (code && codeMessages[code]) return backendMessage || codeMessages[code];
+  if (error?.status === 401) return "Your session expired. Sign in again to continue.";
+  if (error?.status === 403) {
+    return "The request could not be verified. Refresh the page and try again; if the problem continues, sign in again.";
+  }
+  if (Array.isArray(detail)) {
+    const messages = detail.map((issue) => issue?.msg).filter(Boolean);
+    if (messages.length) return messages.join(" ");
+  }
+  if (backendMessage) return backendMessage;
+  if (!error?.status && error?.name === "TypeError") {
+    if (context === "calendar") return "Could not connect to load court availability. Check your connection and try again.";
+    if (context === "equipment") return "Could not connect to load the equipment catalog.";
+    if (context === "booking-commit") {
+      return "The booking result could not be verified. Retry this same confirmation to check safely.";
+    }
+    return "Could not connect to the booking service. Check your connection and try again.";
+  }
+  return error?.message || "An unexpected error occurred. Please try again.";
+}
+
+function BookingFeedback({ error, calendarError, authError }) {
+  const messages = [error, authError, calendarError].filter(Boolean);
+  if (!messages.length) return null;
+  return (
+    <div className="booking-feedback" role="alert" aria-live="assertive">
+      {messages.map((message, index) => <p key={`${index}-${message}`}>{message}</p>)}
+    </div>
+  );
 }
 
 function freeIntervalState(interval, day, timezone, now) {
@@ -126,6 +202,7 @@ export default function BookingPage() {
     user,
     csrfToken,
     loading: authLoading,
+    authError,
     expireSession,
     consumeBookingResume,
   } = useAuth();
@@ -136,6 +213,7 @@ export default function BookingPage() {
   const [sportId, setSportId] = useState(searchParams.get("sport_id") || "");
   const [courtId, setCourtId] = useState(searchParams.get("court_id") || "");
   const [calendar, setCalendar] = useState(null);
+  const [calendarError, setCalendarError] = useState("");
   const [selectedDate, setSelectedDate] = useState(searchParams.get("date") || "");
   const [flow, setFlow] = useState(null);
   const [confirmation, setConfirmation] = useState(null);
@@ -181,7 +259,7 @@ export default function BookingPage() {
       if (sportItems.length) setSportId((current) => current || sportItems[0].sport_id);
     } catch (requestError) {
       setSports([]);
-      setError(requestError.message);
+      setError(requestErrorMessage(requestError, "catalog"));
     } finally {
       setLoading(false);
     }
@@ -211,7 +289,7 @@ export default function BookingPage() {
           : items[0]?.court_id || "");
       })
       .catch((requestError) => {
-        if (active) setError(requestError.message);
+        if (active) setError(requestErrorMessage(requestError, "catalog"));
       });
     return () => {
       active = false;
@@ -234,7 +312,7 @@ export default function BookingPage() {
       .catch((requestError) => {
         if (active) {
           setEquipment([]);
-          setEquipmentError(requestError.message);
+          setEquipmentError(requestErrorMessage(requestError, "equipment"));
         }
       });
     return () => {
@@ -249,6 +327,7 @@ export default function BookingPage() {
     }
     const result = await apiRequest(`/api/courts/${courtId}/calendar`);
     setCalendar(result);
+    setCalendarError("");
     if (!selectedDate && result.days.length) setSelectedDate(result.days[0].date);
     return result;
   }, [courtId, selectedDate]);
@@ -261,11 +340,11 @@ export default function BookingPage() {
         const result = await apiRequest(`/api/courts/${courtId}/calendar`);
         if (active) {
           setCalendar(result);
+          setCalendarError("");
           if (!selectedDate && result.days.length) setSelectedDate(result.days[0].date);
-          setError("");
         }
       } catch (requestError) {
-        if (active) setError(requestError.message);
+        if (active) setCalendarError(requestErrorMessage(requestError, "calendar"));
       }
     };
     refresh();
@@ -285,16 +364,16 @@ export default function BookingPage() {
       try {
         const message = JSON.parse(event.data);
         if (message.type === "calendar.changed" && message.court_id === courtId) {
-          apiRequest(`/api/courts/${courtId}/calendar`)
-            .then(setCalendar)
-            .catch((requestError) => setError(requestError.message));
+          refreshCalendar().catch((requestError) => {
+            setCalendarError(requestErrorMessage(requestError, "calendar"));
+          });
         }
       } catch {
-        setError("A calendar update could not be read.");
+        setCalendarError("A calendar update could not be read. Availability will continue to refresh automatically.");
       }
     };
     return () => socket.close();
-  }, [courtId]);
+  }, [courtId, refreshCalendar]);
 
   useEffect(() => {
     if (authLoading || recoveryRestored.current) return;
@@ -325,7 +404,12 @@ export default function BookingPage() {
         recoveryLoginRedirected.current = true;
         navigate("/login", {
           replace: true,
-          state: { from: recoveryPath(context) },
+          state: {
+            from: recoveryPath(context),
+            notice: context.pendingAttempt
+              ? "Sign in to safely resume your pending booking confirmation."
+              : "Sign in to continue your saved booking.",
+          },
         });
       }
       return;
@@ -413,7 +497,9 @@ export default function BookingPage() {
     const available = freeIntervalState(interval, selectedDate, calendar.timezone, new Date());
     if (available.past) {
       setError("That free interval has already elapsed. Refresh the calendar and choose a future interval.");
-      refreshCalendar().catch((requestError) => setError(requestError.message));
+      refreshCalendar().catch((requestError) => {
+        setCalendarError(requestErrorMessage(requestError, "calendar"));
+      });
       return;
     }
     interval = available.interval;
@@ -497,27 +583,36 @@ export default function BookingPage() {
   }
 
   function expireBookingSession(context) {
+    let notice = "Your session expired. Sign in again to continue your booking.";
     try {
       persistRecovery(context);
     } catch {
-      setError("Your session expired. Booking details are being retained for this login only.");
+      notice = "Your session expired. Sign in again. The booking can only be resumed in this page session.";
     }
     expireSession(context);
+    recoveryLoginRedirected.current = true;
     navigate("/login", {
       replace: true,
-      state: { from: recoveryPath(context) },
+      state: { from: recoveryPath(context), notice },
     });
   }
 
-  function applyValidationError(requestError) {
+  function applyValidationError(requestError, context = "booking") {
     const summary = validationSummary(requestError);
-    if (!summary) {
-      setError(requestError.message);
-      return false;
+    if (summary) {
+      setFieldErrors(summary.fields);
+      setError(summary.message);
+      return true;
     }
-    setFieldErrors(summary.fields);
-    setError(summary.message);
-    return true;
+    const message = requestErrorMessage(requestError, context);
+    const field = inferredValidationField(message);
+    if (field) {
+      setFieldErrors({ [field]: message });
+      setError("Please correct the highlighted booking details.");
+      return true;
+    }
+    setError(message);
+    return false;
   }
 
   function clearFieldError(field) {
@@ -550,7 +645,7 @@ export default function BookingPage() {
       if (requestError.status === 401) {
         expireBookingSession(recoveryContext({ ...flow, step: "details" }, null));
       } else {
-        applyValidationError(requestError);
+        applyValidationError(requestError, "equipment-preview");
       }
     } finally {
       setWorking(false);
@@ -567,7 +662,7 @@ export default function BookingPage() {
       setError("");
       setFieldErrors({});
     } catch (requestError) {
-      setError(requestError.message);
+      applyValidationError(requestError);
     }
   }
 
@@ -588,7 +683,7 @@ export default function BookingPage() {
           payload: flow.payload,
         };
       } catch (requestError) {
-        setError(requestError.message);
+        setError(requestErrorMessage(requestError));
         return;
       }
     }
@@ -620,8 +715,10 @@ export default function BookingPage() {
         setPendingAttempt(null);
         setUncertainOutcome(false);
         clearRecovery();
-        await refreshCalendar().catch(() => {
-          setError("Booking confirmed, but the calendar could not refresh. Reload it to see the latest availability.");
+        await refreshCalendar().catch((calendarRequestError) => {
+          setCalendarError(
+            `Booking confirmed, but court availability could not refresh: ${requestErrorMessage(calendarRequestError, "calendar")}`,
+          );
         });
       } else if (booking.status === "cancelled") {
         setBookingNotice("This request refers to a booking that was already cancelled. No reservation was created.");
@@ -630,8 +727,10 @@ export default function BookingPage() {
         setUncertainOutcome(false);
         setConfirmation(null);
         clearRecovery();
-        await refreshCalendar().catch(() => {
-          setError("The cancelled booking was reconciled, but the calendar could not refresh.");
+        await refreshCalendar().catch((calendarRequestError) => {
+          setCalendarError(
+            `The cancelled booking was reconciled, but court availability could not refresh: ${requestErrorMessage(calendarRequestError, "calendar")}`,
+          );
         });
       } else {
         setUncertainOutcome(true);
@@ -646,38 +745,53 @@ export default function BookingPage() {
         setUncertainOutcome(false);
         clearRecovery();
         setEquipmentChoice(true);
-        setError("Equipment availability changed. Choose whether to continue without equipment.");
-      } else if (requestError.detail?.code === "booking_conflict") {
+        setError(requestErrorMessage(requestError));
+      } else if ([
+        "court_blocked",
+        "court_booked",
+        "court_unavailable",
+        "booking_conflict",
+      ].includes(requestError.detail?.code)) {
         setPendingAttempt(null);
         setUncertainOutcome(false);
         clearRecovery();
-        setError(requestError.message);
-        await refreshCalendar().catch(() => {});
+        setError(requestErrorMessage(requestError));
+        await refreshCalendar().catch((calendarRequestError) => {
+          setCalendarError(requestErrorMessage(calendarRequestError, "calendar"));
+        });
       } else if (requestError.detail?.code === "idempotency_conflict") {
         setPendingAttempt(null);
         setUncertainOutcome(false);
         setFlow(null);
         clearRecovery();
-        setBookingNotice("This request key is associated with a different booking. Check My Bookings before submitting again.");
-        await refreshCalendar().catch(() => {});
+        setError(requestErrorMessage(requestError));
+        await refreshCalendar().catch((calendarRequestError) => {
+          setCalendarError(requestErrorMessage(calendarRequestError, "calendar"));
+        });
       } else if (requestError.status === 422) {
         setPendingAttempt(null);
         setUncertainOutcome(false);
         clearRecovery();
         setFlow({ ...flow, step: "details" });
         applyValidationError(requestError);
-        await refreshCalendar().catch(() => {});
-      } else if (!requestError.status || requestError.status >= 500) {
+        await refreshCalendar().catch((calendarRequestError) => {
+          setCalendarError(requestErrorMessage(calendarRequestError, "calendar"));
+        });
+      } else if (requestError.outcomeUnknown || !requestError.status || requestError.status >= 500) {
         setPendingAttempt(attempt);
         setUncertainOutcome(true);
-        setError("We could not verify whether the booking completed. Retry this confirmation to safely reconcile the same request.");
-        await refreshCalendar().catch(() => {});
+        setError(requestErrorMessage(requestError, "booking-commit"));
+        await refreshCalendar().catch((calendarRequestError) => {
+          setCalendarError(requestErrorMessage(calendarRequestError, "calendar"));
+        });
       } else {
         setPendingAttempt(null);
         setUncertainOutcome(false);
         clearRecovery();
-        setError(requestError.message);
-        await refreshCalendar().catch(() => {});
+        setError(requestErrorMessage(requestError));
+        await refreshCalendar().catch((calendarRequestError) => {
+          setCalendarError(requestErrorMessage(calendarRequestError, "calendar"));
+        });
       }
     } finally {
       setWorking(false);
@@ -724,7 +838,7 @@ export default function BookingPage() {
         <p className="eyebrow">COURT AVAILABILITY</p>
         <h1>Make Your Booking Now</h1>
         <p className="page-intro">Choose a sport, court, and free interval to begin.</p>
-        {error && <p className="form-message form-error" role="alert">{error}</p>}
+        {!flow && <BookingFeedback error={error} calendarError={calendarError} authError={authError} />}
         {bookingNotice && <p className="form-message" role="status">{bookingNotice}</p>}
         {loading && <p role="status">Loading sports and equipment…</p>}
         {!loading && sports.length === 0 && !error && (
@@ -893,6 +1007,7 @@ export default function BookingPage() {
         <div className="modal-backdrop" role="presentation">
           <section className="booking-modal" role="alertdialog" aria-modal="true" aria-labelledby="recovery-modal-title">
             <h2 id="recovery-modal-title">Booking recovery needs the original account</h2>
+            <BookingFeedback error={error} calendarError={calendarError} authError={authError} />
             <p>This saved booking request belongs to a different student. Sign in as the original student before retrying it.</p>
             <div className="modal-actions">
               <button
@@ -926,6 +1041,7 @@ export default function BookingPage() {
               <>
                 <p className="eyebrow">STEP 1 OF 2</p>
                 <h2 id="booking-modal-title">Booking Details</h2>
+                <BookingFeedback error={error} calendarError={calendarError} authError={authError} />
                 <dl className="selection-summary">
                   <div><dt>Sport</dt><dd>{selectedSport?.name}</dd></div>
                   <div><dt>Court</dt><dd>{selectedCourt?.court_number}</dd></div>
@@ -991,12 +1107,16 @@ export default function BookingPage() {
                 <fieldset className="equipment-fieldset">
                   <legend>Optional equipment</legend>
                   {equipmentError && (
-                    <p className="form-message form-error" role="status">
+                    <p className="form-message form-error" role="alert">
                       Optional equipment could not be loaded: {equipmentError}
                     </p>
                   )}
-                  {fieldErrors.equipment && <p className="field-error" role="alert">{fieldErrors.equipment}</p>}
-                  {equipment.length === 0 && <p>No equipment types are configured.</p>}
+                  {fieldErrors.equipment && (
+                    <p className="field-error" id="booking-equipment-error" role="alert">
+                      {fieldErrors.equipment}
+                    </p>
+                  )}
+                            {equipment.length === 0 && !equipmentError && <p>No equipment types are configured.</p>}
                   {equipment.map((item) => (
                     <label className="equipment-choice" key={item.equipment_id}>
                       <span>{item.name}</span>
@@ -1005,6 +1125,8 @@ export default function BookingPage() {
                         min="0"
                         step="1"
                         aria-label={`${item.name} quantity`}
+                        aria-invalid={Boolean(fieldErrors.equipment)}
+                        aria-describedby={fieldErrors.equipment ? "booking-equipment-error" : undefined}
                         value={equipmentChoices[item.equipment_id] || 0}
                         disabled={working}
                         onChange={(event) => {
@@ -1020,7 +1142,7 @@ export default function BookingPage() {
                 </fieldset>
                 {equipmentChoice && (
                   <div className="equipment-shortage" role="alert">
-                    <p>Requested equipment is unavailable. Do you want to proceed without equipment?</p>
+                    <p>Requested equipment is unavailable for this interval. Proceed without it or cancel the booking.</p>
                     <div className="modal-actions">
                       <button className="button" type="button" onClick={proceedWithoutEquipment}>
                         Proceed Without Equipment
@@ -1042,6 +1164,7 @@ export default function BookingPage() {
               <>
                 <p className="eyebrow">STEP 2 OF 2</p>
                 <h2 id="booking-modal-title">Confirm Booking</h2>
+                <BookingFeedback error={error} calendarError={calendarError} authError={authError} />
                 {uncertainOutcome && !working && (
                   <p className="form-message form-error" role="alert">
                     The result is unresolved. Retry this same confirmation; its request key will not change.
@@ -1069,7 +1192,7 @@ export default function BookingPage() {
                 </dl>
                 {equipmentChoice && (
                   <div className="equipment-shortage" role="alert">
-                    <p>Requested equipment is unavailable. Do you want to proceed without equipment?</p>
+                    <p>Requested equipment is unavailable for this interval. Proceed without it or cancel the booking.</p>
                     <div className="modal-actions">
                       <button className="button" type="button" onClick={proceedWithoutEquipment}>Proceed Without Equipment</button>
                       <button className="button button-outline" type="button" onClick={closeFlow}>Cancel Booking</button>

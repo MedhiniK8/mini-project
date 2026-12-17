@@ -309,6 +309,23 @@ footer {
   line-height: 1.5;
 }
 
+.booking-feedback {
+  display: grid;
+  gap: 0.35rem;
+  margin: 0 0 1rem;
+  padding: 0.85rem 1rem;
+  border: 1px solid currentColor;
+  border-radius: 0.5rem;
+  background: #fff4f1;
+  color: var(--brand-orange-red);
+  font-size: 0.9rem;
+  line-height: 1.5;
+}
+
+.booking-feedback p {
+  margin: 0;
+}
+
 .form-error {
   color: var(--brand-orange-red);
 }
