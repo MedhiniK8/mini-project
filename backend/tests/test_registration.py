@@ -2,6 +2,8 @@
 
 from datetime import date
 from typing import Any
+from types import SimpleNamespace
+from copy import deepcopy
 
 import pytest
 from argon2 import PasswordHasher
@@ -36,20 +38,67 @@ class FakeCollection:
         self.indexes.append((keys, options))
         return options["name"]
 
-    async def insert_one(self, document: dict[str, Any]) -> None:
+    async def find_one(self, query: dict[str, Any], session=None) -> dict[str, Any] | None:
+        for document in self.documents:
+            if all(document.get(field) == value for field, value in query.items()):
+                return document.copy()
+        return None
+
+    async def insert_one(self, document: dict[str, Any], session=None) -> None:
         for field in ("email", "usn"):
-            if any(existing[field] == document[field] for existing in self.documents):
+            if field in document and any(existing.get(field) == document[field] for existing in self.documents):
                 raise DuplicateKeyError(f"duplicate {field}")
         self.documents.append(document)
 
 
 class FakeDatabase:
     def __init__(self) -> None:
-        self.users = FakeCollection()
+        self.collections = {
+            "users": FakeCollection(),
+            "admins": FakeCollection(),
+            "account_emails": FakeCollection(),
+        }
+        self.client = FakeClient(self)
 
     def __getitem__(self, collection_name: str) -> FakeCollection:
-        assert collection_name == "users"
-        return self.users
+        return self.collections.setdefault(collection_name, FakeCollection())
+
+    @property
+    def users(self) -> FakeCollection:
+        return self.collections["users"]
+
+
+class FakeMongoSession:
+    def __init__(self, database: FakeDatabase) -> None:
+        self.database = database
+
+    async def __aenter__(self):
+        self.snapshot = deepcopy({
+            name: collection.documents for name, collection in self.database.collections.items()
+        })
+        return self
+
+    async def __aexit__(self, exc_type, exc, traceback):
+        if exc_type is not None:
+            for name, documents in self.snapshot.items():
+                self.database.collections[name].documents = documents
+        return False
+
+    async def with_transaction(self, callback):
+        try:
+            return await callback(self)
+        except Exception:
+            for name, documents in self.snapshot.items():
+                self.database.collections[name].documents = documents
+            raise
+
+
+class FakeClient:
+    def __init__(self, database: FakeDatabase | None = None) -> None:
+        self.database = database
+
+    def start_session(self):
+        return FakeMongoSession(self.database)
 
 
 class UnavailableCollection(FakeCollection):
@@ -57,9 +106,15 @@ class UnavailableCollection(FakeCollection):
         raise ConnectionFailure("MongoDB connection details must not be returned")
 
 
+class UnavailableClient:
+    def start_session(self):
+        raise ConnectionFailure("MongoDB connection details must not be returned")
+
+
 class UnavailableDatabase:
+    client = UnavailableClient()
+
     def __getitem__(self, collection_name: str) -> UnavailableCollection:
-        assert collection_name == "users"
         return UnavailableCollection()
 
 
@@ -76,7 +131,7 @@ def registration_client(settings: Settings):
         yield client, database
 
 
-def test_registration_stores_argon2id_hash_and_unique_indexes(registration_client) -> None:
+def test_registration_stores_argon2id_hash_without_request_index_creation(registration_client) -> None:
     client, database = registration_client
     payload = valid_payload()
 
@@ -94,15 +149,7 @@ def test_registration_stores_argon2id_hash_and_unique_indexes(registration_clien
     assert PasswordHasher().verify(stored["password_hash"], payload["password"])
     assert "password" not in stored
     assert "confirm_password" not in stored
-    assert [options["name"] for _, options in database.users.indexes] == [
-        "uq_users_email",
-        "uq_users_usn",
-    ]
-    assert all(options["unique"] for _, options in database.users.indexes)
-    assert [keys for keys, _ in database.users.indexes] == [
-        [("email", 1)],
-        [("usn", 1)],
-    ]
+    assert database.users.indexes == []
 
 
 def test_registration_returns_conflict_for_duplicate_usn_or_email(registration_client) -> None:

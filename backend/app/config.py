@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     mongodb_connect_timeout_ms: int = 5000
     frontend_origin: str = "http://localhost:5173"
     admin_api_token: SecretStr | None = None
+    admin_registration_secret: SecretStr | None = None
     session_lifetime_seconds: int = 28800
     session_cookie_secure: bool = False
     session_cookie_name: str = "sports_booking_session"
@@ -49,6 +50,13 @@ class Settings(BaseSettings):
     @field_validator("admin_api_token", mode="before")
     @classmethod
     def empty_admin_token_is_unconfigured(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @field_validator("admin_registration_secret", mode="before")
+    @classmethod
+    def empty_admin_registration_secret_is_unconfigured(cls, value: object) -> object:
         if isinstance(value, str) and not value.strip():
             return None
         return value
