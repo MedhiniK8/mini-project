@@ -7,6 +7,7 @@ export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [csrfToken, setCsrfToken] = useState("");
   const [loading, setLoading] = useState(true);
+  const [authError, setAuthError] = useState("");
   const bookingResume = useRef(null);
 
   const restore = useCallback(async () => {
@@ -14,10 +15,16 @@ export function AuthProvider({ children }) {
       const session = await apiRequest("/api/auth/me");
       setUser(session.user);
       setCsrfToken(session.csrf_token);
+      setAuthError("");
     } catch (error) {
-      if (error.status !== 401) throw error;
-      setUser(null);
-      setCsrfToken("");
+      if (error.status === 401) {
+        setUser(null);
+        setCsrfToken("");
+        setAuthError("");
+      } else {
+        setAuthError("Your session could not be verified. Please retry before booking.");
+        throw error;
+      }
     } finally {
       setLoading(false);
     }
@@ -30,12 +37,18 @@ export function AuthProvider({ children }) {
         if (active) {
           setUser(session.user);
           setCsrfToken(session.csrf_token);
+          setAuthError("");
         }
       })
       .catch((error) => {
-        if (active && error.status === 401) {
-          setUser(null);
-          setCsrfToken("");
+        if (active) {
+          if (error.status === 401) {
+            setUser(null);
+            setCsrfToken("");
+            setAuthError("");
+          } else {
+            setAuthError("Your session could not be verified. Please retry before booking.");
+          }
         }
       })
       .finally(() => {
@@ -53,6 +66,7 @@ export function AuthProvider({ children }) {
     });
     setUser(session.user);
     setCsrfToken(session.csrf_token);
+    setAuthError("");
     setLoading(false);
     return session.user;
   }, []);
@@ -61,6 +75,7 @@ export function AuthProvider({ children }) {
     await apiRequest("/api/auth/logout", { method: "POST", csrfToken });
     setUser(null);
     setCsrfToken("");
+    setAuthError("");
     bookingResume.current = null;
   }, [csrfToken]);
 
@@ -82,13 +97,14 @@ export function AuthProvider({ children }) {
       user,
       csrfToken,
       loading,
+      authError,
       login,
       logout,
       restore,
       expireSession,
       consumeBookingResume,
     }),
-    [user, csrfToken, loading, login, logout, restore, expireSession, consumeBookingResume],
+    [user, csrfToken, loading, authError, login, logout, restore, expireSession, consumeBookingResume],
   );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

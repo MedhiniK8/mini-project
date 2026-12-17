@@ -7,7 +7,7 @@ export default function LoginPage() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
-  const { login } = useAuth();
+  const { login, authError } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
 
@@ -47,6 +47,8 @@ export default function LoginPage() {
           <p className="eyebrow">STUDENT ACCOUNT</p>
           <h2>Log in</h2>
           <p className="auth-intro">Sign in to manage your bookings.</p>
+          {authError && <p className="form-message form-error" role="alert">{authError}</p>}
+          {location.state?.notice && <p className="form-message" role="status">{location.state.notice}</p>}
           <form onSubmit={submit}>
             <label className="form-field">
               <span>Email</span>
