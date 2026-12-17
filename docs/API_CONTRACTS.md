@@ -90,7 +90,7 @@ The client cannot supply an owner. Datetimes must include offsets, are normalize
 | `GET /api/bookings/mine` | Authenticated; returns only the current student's bookings and safe catalog labels. |
 | `POST /api/bookings/{booking_id}/cancel` | Authenticated/CSRF; cancels only the owner's future confirmed booking in a transaction. |
 
-Booking conflict, equipment shortage, unconfigured setup, invalid input, and database failure have distinct non-success responses. An equipment shortage does not silently remove requested items; the client must obtain the student's explicit consent and submit a court-only request.
+Booking conflict, administrator-blocked court intervals (`court_blocked`), already-booked intervals (`court_booked`), equipment shortage, unconfigured setup, invalid input, and database failure have distinct non-success responses. An equipment shortage does not silently remove requested items; the client must obtain the student's explicit consent and submit a court-only request.
 
 ## Error and privacy behavior
 
