@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { apiRequest } from "../api.js";
 import { useAuth } from "../auth.jsx";
 import SiteShell from "../components/SiteShell.jsx";
@@ -12,8 +13,15 @@ function classify(booking, now) {
 
 function formatTime(value) {
   return new Intl.DateTimeFormat(undefined, {
-    dateStyle: "medium",
-    timeStyle: "short",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZone: "Asia/Kolkata",
+  }).format(new Date(value));
+}
+
+function formatDate(value) {
+  return new Intl.DateTimeFormat(undefined, {
+    weekday: "short", day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Kolkata",
   }).format(new Date(value));
 }
 
@@ -22,6 +30,7 @@ export default function MyBookingsPage() {
   const [bookings, setBookings] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [cancelling, setCancelling] = useState("");
 
   const loadBookings = useCallback(async () => {
@@ -44,12 +53,14 @@ export default function MyBookingsPage() {
   async function cancel(bookingId) {
     setCancelling(bookingId);
     setError("");
+    setNotice("");
     try {
       await apiRequest(`/api/bookings/${bookingId}/cancel`, {
         method: "POST",
         csrfToken,
       });
       await loadBookings();
+      setNotice("Booking cancelled. Your reservation list has been updated.");
     } catch (requestError) {
       setError(requestError.message);
     } finally {
@@ -58,45 +69,51 @@ export default function MyBookingsPage() {
   }
 
   const now = new Date();
+  const activeCount = bookings.filter((booking) => ["current", "upcoming"].includes(classify(booking, now))).length;
+  const cancelledCount = bookings.filter((booking) => classify(booking, now) === "cancelled").length;
+  const pastCount = bookings.filter((booking) => classify(booking, now) === "past").length;
   const groups = [
-    ["Upcoming", "upcoming"],
-    ["Current", "current"],
-    ["Past", "past"],
-    ["Cancelled", "cancelled"],
+    ["Current & Upcoming", ["current", "upcoming"], "Your next sessions and games in progress."],
+    ["Cancelled", ["cancelled"], "Reservations you cancelled."],
+    ["Past / Completed", ["past"], "Your previous bookings."],
   ];
 
   return (
     <SiteShell>
       <main className="content-page bookings-page">
-        <p className="eyebrow">YOUR COURTSIDE ACTIVITY</p>
-        <h1>My Bookings</h1>
+        <div className="page-title"><div><p className="eyebrow">YOUR RESERVATIONS</p><h1>My Bookings</h1><p>Keep track of upcoming games and previous court time.</p></div><Link className="button" to="/booking">Book a court <span aria-hidden="true">→</span></Link></div>
         {error && <p className="form-message form-error" role="alert">{error}</p>}
+        {notice && <p className="form-message form-success" role="status">{notice}</p>}
         {loading && <p role="status">Loading your bookings…</p>}
-        {!loading && bookings.length === 0 && (
-          <div className="empty-state">
-            <h2>No bookings yet</h2>
-            <p>Your confirmed court reservations will appear here.</p>
+        {!loading && (
+          <div className="booking-stats" aria-label="Booking counts">
+            <div className="booking-stat"><span>Current &amp; upcoming</span><strong>{activeCount}</strong></div>
+            <div className="booking-stat"><span>Cancelled</span><strong>{cancelledCount}</strong></div>
+            <div className="booking-stat"><span>Past / completed</span><strong>{pastCount}</strong></div>
           </div>
         )}
-        {groups.map(([label, key]) => {
-          const items = bookings.filter((booking) => classify(booking, now) === key);
-          if (!items.length) return null;
+        {!loading && bookings.length === 0 && !error && (
+          <div className="empty-state"><div><h2>Your next game starts here</h2><p>You don’t have any bookings yet. Choose a sport and find a free time.</p></div><Link className="button" to="/booking">Explore availability</Link></div>
+        )}
+        {groups.map(([label, keys, description]) => {
+          const items = bookings.filter((booking) => keys.includes(classify(booking, now)));
+          if (!items.length && bookings.length === 0) return null;
           return (
-            <section className="booking-group" key={key}>
-              <h2>{label}</h2>
-              <div className="booking-list">
+            <section className="booking-group" key={label}>
+              <div className="booking-group-header"><div><h2>{label}</h2><span>{description}</span></div><span>{items.length} {items.length === 1 ? "booking" : "bookings"}</span></div>
+              {items.length > 0 ? <div className="booking-list">
                 {items.map((booking) => (
                   <article className="booking-card" key={booking.booking_id}>
                     <div className="booking-card-heading">
                       <div>
                         <p className="eyebrow">{booking.reference}</p>
-                        <h3>{booking.sport} · Court {booking.court_number ?? "—"}</h3>
+                        <h3>{booking.sport} · {booking.sport === "Table Tennis" ? "Table" : "Court"} {booking.court_number ?? "—"}</h3>
                       </div>
                       <span className={`booking-status status-${booking.status}`}>{booking.status}</span>
                     </div>
                     <dl className="booking-summary">
-                      <div><dt>From</dt><dd>{formatTime(booking.start)}</dd></div>
-                      <div><dt>Until</dt><dd>{formatTime(booking.end)}</dd></div>
+                      <div><dt>Date</dt><dd>{formatDate(booking.start)}</dd></div>
+                      <div><dt>Time</dt><dd>{formatTime(booking.start)}–{formatTime(booking.end)}</dd></div>
                       <div><dt>Players</dt><dd>{booking.player_count}</dd></div>
                       <div>
                         <dt>Equipment</dt>
@@ -119,7 +136,7 @@ export default function MyBookingsPage() {
                     )}
                   </article>
                 ))}
-              </div>
+              </div> : <div className="empty-state section-empty"><p>No {label.toLowerCase()}.</p></div>}
             </section>
           );
         })}

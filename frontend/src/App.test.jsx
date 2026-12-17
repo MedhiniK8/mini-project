@@ -47,8 +47,8 @@ describe("application routes", () => {
 
     expect(screen.getByRole("heading", { name: /make room/i })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Log in" })).toHaveAttribute("href", "/login");
-    expect(screen.getByRole("link", { name: "Register" })).toHaveAttribute("href", "/register");
-    expect(screen.getByRole("button", { name: "Explore" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Create account" })).toHaveAttribute("href", "/register");
+    expect(screen.getByRole("button", { name: "Explore Sports" })).toBeInTheDocument();
     await waitFor(() => expect(screen.getByText(/no sports are currently configured/i)).toBeInTheDocument());
   });
 
@@ -71,7 +71,7 @@ describe("application routes", () => {
   it("shows catalog-backed court booking without inventing courts", async () => {
     renderAt("/booking");
 
-    expect(screen.getByRole("heading", { name: "Make Your Booking Now" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Book a court" })).toBeInTheDocument();
     await waitFor(() => expect(screen.getByText(/no sports are available/i)).toBeInTheDocument());
   });
 

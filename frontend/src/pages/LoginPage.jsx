@@ -34,13 +34,12 @@ export default function LoginPage() {
 
   return (
     <main className="auth-page">
-      <section className="auth-visual" aria-label="Sports booking">
-        <Link className="auth-brand" to="/">CourtSide</Link>
-        <div>
+      <header className="auth-header"><Link className="auth-brand" to="/">Court<span>Side</span></Link><span>PLAYER PORTAL</span></header>
+      <section className="auth-visual" aria-label="Sports booking"><div>
           <p className="eyebrow">SPORTS VENUE &amp; EQUIPMENT BOOKING</p>
-          <h1>Make room<br />for your next game.</h1>
-          <p>Your next game starts with the right court.</p>
-        </div>
+          <h1>Good games<br />start here.</h1>
+          <p>Sign in to book configured courts, check availability and manage your reservations.</p>
+        </div><span className="auth-court-mark" aria-hidden="true">01 <i /> 06</span>
       </section>
       <section className="auth-form-panel">
         <div className="auth-form-content">
@@ -80,7 +79,7 @@ export default function LoginPage() {
           <p className="auth-switch">
             New to CourtSide? <Link to="/register">Create an account</Link>
           </p>
-          <Link className="back-home-link" to="/">Back to Home</Link>
+          <Link className="back-home-link" to="/">← Back to CourtSide</Link>
         </div>
       </section>
     </main>

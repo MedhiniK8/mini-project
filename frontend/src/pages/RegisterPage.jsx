@@ -97,13 +97,12 @@ export default function RegisterPage() {
 
   return (
     <main className="auth-page">
-      <section className="auth-visual" aria-label="Sports booking">
-        <Link className="auth-brand" to="/">CourtSide</Link>
-        <div>
+      <header className="auth-header"><Link className="auth-brand" to="/">Court<span>Side</span></Link><span>PLAYER PORTAL</span></header>
+      <section className="auth-visual" aria-label="Sports booking"><div>
           <p className="eyebrow">SPORTS VENUE &amp; EQUIPMENT BOOKING</p>
-          <h1>Make room<br />for your next game.</h1>
-          <p>Create your student account to get started.</p>
-        </div>
+          <h1>Make time<br />for the game.</h1>
+          <p>Create your player account to explore configured sports and book an available interval.</p>
+        </div><span className="auth-court-mark" aria-hidden="true">PLAY <i /> MORE</span>
       </section>
       <section className="auth-form-panel">
         <div className="auth-form-content">

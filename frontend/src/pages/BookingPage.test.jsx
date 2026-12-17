@@ -194,7 +194,7 @@ describe("booking flow", () => {
     const playerCount = screen.getByRole("spinbutton");
     expect(playerCount).toHaveAttribute("min", "1");
     expect(playerCount).toHaveAttribute("max", "10");
-    expect(screen.getByText(/1\s*[–-]\s*10 players/)).toBeInTheDocument();
+    expect(screen.getByText(/Allowed players for Basketball: 1\s*[–-]\s*10/)).toBeInTheDocument();
     expect(screen.queryByText(/player limits have not been configured/i)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
     expect(await screen.findByRole("heading", { name: "Confirm Booking" })).toBeInTheDocument();

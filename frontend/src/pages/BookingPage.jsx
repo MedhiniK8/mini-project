@@ -7,6 +7,10 @@ import SiteShell from "../components/SiteShell.jsx";
 const sportOrder = ["Basketball", "Badminton", "Table Tennis", "Squash", "Volleyball", "Kabaddi"];
 const bookingRecoveryKey = "courtside.booking-recovery.v1";
 
+function resourceLabel(sport, number) {
+  return sport === "Table Tennis" ? `Table ${number}` : `Court ${number}`;
+}
+
 function validationField(location) {
   const path = Array.isArray(location) ? location.map(String).filter((part) => part !== "body") : [];
   if (path.some((part) => ["start", "start_time", "startTime"].includes(part))) return "startTime";
@@ -145,6 +149,11 @@ function timeInZone(instant, timezone) {
     minute: "2-digit",
     hourCycle: "h23",
   }).format(new Date(instant));
+}
+
+function minuteOfDay(instant, timezone) {
+  const [hour, minute] = timeInZone(instant, timezone).split(":").map(Number);
+  return hour * 60 + minute;
 }
 
 function localDateInZone(instant, timezone) {
@@ -835,15 +844,17 @@ export default function BookingPage() {
   return (
     <SiteShell>
       <main className="content-page booking-page">
-        <p className="eyebrow">COURT AVAILABILITY</p>
-        <h1>Make Your Booking Now</h1>
-        <p className="page-intro">Choose a sport, court, and free interval to begin.</p>
+        <div className="booking-masthead">
+          <div><p className="eyebrow">PLAN YOUR NEXT GAME</p><h1>Book a court</h1><p>Select your sport and a free time on the live availability calendar.</p></div>
+          <div className="booking-steps" aria-label="Booking steps"><span><b>1</b> Choose</span><i /><span><b>2</b> Details</span><i /><span><b>3</b> Confirm</span></div>
+        </div>
         {!flow && <BookingFeedback error={error} calendarError={calendarError} authError={authError} />}
         {bookingNotice && <p className="form-message" role="status">{bookingNotice}</p>}
         {loading && <p role="status">Loading sports and equipment…</p>}
-        {!loading && sports.length === 0 && !error && (
-          <p className="setup-notice" role="status">No sports are available in the catalog.</p>
-        )}
+        {!loading && sports.length === 0 && !error && <p className="setup-notice" role="status">No sports are available in the catalog.</p>}
+        <div className="booking-workspace">
+          <section className="booking-main-card">
+            <div className="booking-section-head"><span>1</span><div><h2>Choose your sport</h2><p>Pick the game you want to play.</p></div></div>
         {orderedSports.length > 0 && (
           <section aria-label="Choose a sport" className="sport-selector">
             {orderedSports.map((sport) => (
@@ -874,7 +885,7 @@ export default function BookingPage() {
         )}
         {courts.length > 0 && (
           <section className="court-select-section">
-            <h2>Select a court</h2>
+            <h2>Select a {selectedSport?.name === "Table Tennis" ? "table" : "court"}</h2>
             <div className="court-options">
               {courts.map((court) => (
                 <button
@@ -883,7 +894,7 @@ export default function BookingPage() {
                   key={court.court_id}
                   onClick={() => setCourtId(court.court_id)}
                 >
-                  Court {court.court_number}
+                  {resourceLabel(selectedSport?.name, court.court_number)}
                 </button>
               ))}
             </div>
@@ -898,7 +909,8 @@ export default function BookingPage() {
           <section className="calendar-panel" aria-label="Seven-day availability">
             <div className="calendar-heading">
               <div>
-                <h2>Court {selectedCourt.court_number}</h2>
+                <div className="booking-section-head"><span>2</span><div><h2>Choose a free interval</h2><p>Select a date, then choose an available time.</p></div></div>
+                <h2>{resourceLabel(selectedSport?.name, selectedCourt.court_number)}</h2>
                 <p>
                   {calendar?.timezone
                     ? `Times shown in ${calendar.timezone}`
@@ -906,12 +918,6 @@ export default function BookingPage() {
                       ? "Court timezone has not been configured."
                       : "Loading court timezone…"}
                 </p>
-              </div>
-              <div className="calendar-legend" aria-label="Calendar status legend">
-                <span><i className="legend-free" />Free</span>
-                <span><i className="legend-booked" />Booked</span>
-                <span><i className="legend-mine" />My booking</span>
-                <span><i className="legend-blocked" />Blocked</span>
               </div>
             </div>
             {calendar && !calendar.configured && (
@@ -938,7 +944,12 @@ export default function BookingPage() {
                   <p className="setup-notice">Operating hours are not configured for this date.</p>
                 )}
                 {selectedDay?.configured && (
-                  <div className="calendar-intervals">
+                  <>
+                  <div className="calendar-legend" aria-label="Calendar status legend">
+                    <span><i className="legend-free" />Free</span><span><i className="legend-booked" />Booked</span><span><i className="legend-mine" />My booking</span><span><i className="legend-blocked" />Blocked</span><span><i className="legend-past" />Past</span>
+                  </div>
+                  <div className="availability-scale" aria-hidden="true"><span>06:00</span><span>08:00</span><span>10:00</span><span>12:00</span><span>14:00</span><span>16:00</span><span>18:00</span><span>20:00</span></div>
+                  <div className="availability-track" aria-label={`Availability from ${selectedDay.date} in ${calendar.timezone}`}>
                     {selectedDay.intervals.map((interval) => {
                       if (interval.status === "FREE") {
                         const state = freeIntervalState(
@@ -948,11 +959,14 @@ export default function BookingPage() {
                           calendarNow,
                         );
                         const displayInterval = state.interval;
+                        const start = minuteOfDay(state.past ? interval.start : displayInterval.start, calendar.timezone);
+                        const end = minuteOfDay(interval.end, calendar.timezone);
+                        const position = { left: `${Math.max(0, ((start - 360) / 840) * 100)}%`, width: `${Math.max(0.55, ((end - start) / 840) * 100)}%` };
                         if (state.past) {
                           return (
-                            <div
-                              className="calendar-interval interval-past"
+                            <div className="calendar-interval interval-past"
                               key={`${interval.start}-${interval.end}`}
+                              style={position}
                               aria-label={`Past ${timeInZone(interval.start, calendar.timezone)} to ${timeInZone(interval.end, calendar.timezone)}`}
                             >
                               <span>{timeInZone(interval.start, calendar.timezone)}–{timeInZone(interval.end, calendar.timezone)}</span>
@@ -961,10 +975,9 @@ export default function BookingPage() {
                           );
                         }
                         return (
-                          <button
-                            type="button"
-                            className="calendar-interval interval-free"
+                          <button type="button" className="calendar-interval interval-free"
                             key={`${displayInterval.start}-${displayInterval.end}`}
+                            style={position}
                             onClick={() => openDetails(displayInterval)}
                             aria-label={`Free ${timeInZone(displayInterval.start, calendar.timezone)} to ${timeInZone(displayInterval.end, calendar.timezone)}`}
                           >
@@ -974,9 +987,9 @@ export default function BookingPage() {
                         );
                       }
                       return (
-                        <div
-                          className={`calendar-interval interval-${interval.status.toLowerCase().replace("_", "-")}`}
+                        <div className={`calendar-interval interval-${interval.status.toLowerCase().replace("_", "-")}`}
                           key={`${interval.start}-${interval.end}`}
+                          style={{ left: `${Math.max(0, ((minuteOfDay(interval.start, calendar.timezone) - 360) / 840) * 100)}%`, width: `${Math.max(0.55, ((minuteOfDay(interval.end, calendar.timezone) - minuteOfDay(interval.start, calendar.timezone)) / 840) * 100)}%` }}
                           aria-label={`${interval.status.replace("_", " ")} ${timeInZone(interval.start, calendar.timezone)} to ${timeInZone(interval.end, calendar.timezone)}`}
                         >
                           <span>{timeInZone(interval.start, calendar.timezone)}–{timeInZone(interval.end, calendar.timezone)}</span>
@@ -986,11 +999,28 @@ export default function BookingPage() {
                     })}
                     {selectedDay.intervals.length === 0 && <p>No operating hours are configured.</p>}
                   </div>
+                  <div className="calendar-time-labels" aria-hidden="true"><span>06</span><span>08</span><span>10</span><span>12</span><span>14</span><span>16</span><span>18</span><span>20</span></div>
+                  <p className="calendar-minute-note">Intervals can be selected and adjusted by the minute.</p>
+                  </>
                 )}
               </>
             )}
           </section>
         )}
+          </section>
+          <aside className="booking-side-card">
+            <div className="booking-side-card-head"><div><p className="eyebrow">YOUR SELECTION</p><h2>Booking overview</h2></div></div>
+            <div className="booking-side-card-body">
+              <dl>
+                <div><dt>Sport</dt><dd>{selectedSport?.name || "Choose a sport"}</dd></div>
+                <div><dt>{selectedSport?.name === "Table Tennis" ? "Table" : "Court"}</dt><dd>{selectedCourt ? resourceLabel(selectedSport?.name, selectedCourt.court_number) : "Choose a court"}</dd></div>
+                <div><dt>Date</dt><dd>{selectedDate || "Choose a date"}</dd></div>
+                <div><dt>Timezone</dt><dd>{calendar?.timezone || "Asia/Kolkata"}</dd></div>
+              </dl>
+              <button className="button" type="button" onClick={() => document.querySelector(".calendar-panel")?.scrollIntoView({ behavior: "smooth", block: "center" })}>Select a time <span aria-hidden="true">→</span></button>
+            </div>
+          </aside>
+        </div>
         {confirmation && (
           <section className="confirmation-banner" role="status">
             <div>
@@ -1029,7 +1059,7 @@ export default function BookingPage() {
       )}
       {flow && (
         <div className="modal-backdrop" role="presentation">
-          <section className="booking-modal" role="dialog" aria-modal="true" aria-labelledby="booking-modal-title">
+          <section className={`booking-modal booking-modal-${flow.step}`} role="dialog" aria-modal="true" aria-labelledby="booking-modal-title">
             <button
               className="modal-close"
               type="button"
@@ -1037,6 +1067,10 @@ export default function BookingPage() {
               onClick={closeFlow}
               disabled={uncertainOutcome || working}
             >×</button>
+            <div className="modal-progress" aria-label="Booking progress">
+              <span className={flow.step === "details" ? "current" : "complete"}><b>01</b> Details</span><i />
+              <span className={flow.step === "confirm" ? "current" : ""}><b>02</b> Review</span>
+            </div>
             {flow.step === "details" ? (
               <>
                 <p className="eyebrow">STEP 1 OF 2</p>
@@ -1044,7 +1078,7 @@ export default function BookingPage() {
                 <BookingFeedback error={error} calendarError={calendarError} authError={authError} />
                 <dl className="selection-summary">
                   <div><dt>Sport</dt><dd>{selectedSport?.name}</dd></div>
-                  <div><dt>Court</dt><dd>{selectedCourt?.court_number}</dd></div>
+                  <div><dt>{selectedSport?.name === "Table Tennis" ? "Table" : "Court"}</dt><dd>{selectedCourt?.court_number}</dd></div>
                   <div><dt>Date</dt><dd>{selectedDate}</dd></div>
                   <div><dt>Available interval</dt><dd>{timeInZone(flow.interval.start, calendar.timezone)}–{timeInZone(flow.interval.end, calendar.timezone)}</dd></div>
                 </dl>
@@ -1099,7 +1133,7 @@ export default function BookingPage() {
                     {fieldErrors.playerCount && <span className="field-error" id="booking-player-count-error">{fieldErrors.playerCount}</span>}
                     {selectedSport?.configured && (
                       <span className="field-note">
-                        {selectedSport.min_players}–{Math.min(selectedSport.max_players, selectedCourt?.capacity || selectedSport.max_players)} players
+                        Allowed players for {selectedSport.name}: {selectedSport.min_players}–{Math.min(selectedSport.max_players, selectedCourt?.capacity || selectedSport.max_players)}
                       </span>
                     )}
                   </label>
@@ -1172,7 +1206,7 @@ export default function BookingPage() {
                 )}
                 <dl className="selection-summary">
                   <div><dt>Sport</dt><dd>{selectedSport?.name}</dd></div>
-                  <div><dt>Court number</dt><dd>{selectedCourt?.court_number}</dd></div>
+                  <div><dt>{selectedSport?.name === "Table Tennis" ? "Table number" : "Court number"}</dt><dd>{selectedCourt?.court_number}</dd></div>
                   <div><dt>Date</dt><dd>{selectedDate}</dd></div>
                   <div><dt>Start time</dt><dd>{flow.startTime}</dd></div>
                   <div><dt>End time</dt><dd>{flow.endTime}</dd></div>
