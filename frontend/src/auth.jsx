@@ -9,15 +9,19 @@ export function AuthProvider({ children }) {
   const [loading, setLoading] = useState(true);
   const [authError, setAuthError] = useState("");
   const bookingResume = useRef(null);
+  const sessionRevision = useRef(0);
 
   const restore = useCallback(async () => {
+    const revision = ++sessionRevision.current;
     try {
       const session = await apiRequest("/api/auth/me");
+      if (revision !== sessionRevision.current) return;
       setUser(session.user);
       setCsrfToken(session.csrf_token);
       setAuthError("");
     } catch (error) {
-      if (error.status === 401) {
+      if (revision !== sessionRevision.current) return;
+      if (error.status === 401 || error.status === 403) {
         setUser(null);
         setCsrfToken("");
         setAuthError("");
@@ -26,23 +30,24 @@ export function AuthProvider({ children }) {
         throw error;
       }
     } finally {
-      setLoading(false);
+      if (revision === sessionRevision.current) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     let active = true;
+    const revision = sessionRevision.current;
     apiRequest("/api/auth/me")
       .then((session) => {
-        if (active) {
+        if (active && revision === sessionRevision.current) {
           setUser(session.user);
           setCsrfToken(session.csrf_token);
           setAuthError("");
         }
       })
       .catch((error) => {
-        if (active) {
-          if (error.status === 401) {
+        if (active && revision === sessionRevision.current) {
+          if (error.status === 401 || error.status === 403) {
             setUser(null);
             setCsrfToken("");
             setAuthError("");
@@ -52,11 +57,27 @@ export function AuthProvider({ children }) {
         }
       })
       .finally(() => {
-        if (active) setLoading(false);
+        if (active && revision === sessionRevision.current) setLoading(false);
       });
     return () => {
       active = false;
     };
+  }, []);
+
+  const acceptSession = useCallback((session) => {
+    sessionRevision.current += 1;
+    setUser(session.user);
+    setCsrfToken(session.csrf_token);
+    setAuthError("");
+    setLoading(false);
+  }, []);
+
+  const clearSession = useCallback(() => {
+    sessionRevision.current += 1;
+    setUser(null);
+    setCsrfToken("");
+    setAuthError("");
+    setLoading(false);
   }, []);
 
   const login = useCallback(async (email, password) => {
@@ -64,22 +85,18 @@ export function AuthProvider({ children }) {
       method: "POST",
       body: { email, password },
     });
-    setUser(session.user);
-    setCsrfToken(session.csrf_token);
-    setAuthError("");
-    setLoading(false);
+    acceptSession(session);
     return session.user;
-  }, []);
+  }, [acceptSession]);
 
   const logout = useCallback(async () => {
     await apiRequest("/api/auth/logout", { method: "POST", csrfToken });
-    setUser(null);
-    setCsrfToken("");
-    setAuthError("");
+    clearSession();
     bookingResume.current = null;
-  }, [csrfToken]);
+  }, [clearSession, csrfToken]);
 
   const expireSession = useCallback((resumeContext = null) => {
+    sessionRevision.current += 1;
     bookingResume.current = resumeContext;
     setUser(null);
     setCsrfToken("");
@@ -100,11 +117,25 @@ export function AuthProvider({ children }) {
       authError,
       login,
       logout,
+      acceptSession,
+      clearSession,
       restore,
       expireSession,
       consumeBookingResume,
     }),
-    [user, csrfToken, loading, authError, login, logout, restore, expireSession, consumeBookingResume],
+    [
+      user,
+      csrfToken,
+      loading,
+      authError,
+      login,
+      logout,
+      acceptSession,
+      clearSession,
+      restore,
+      expireSession,
+      consumeBookingResume,
+    ],
   );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

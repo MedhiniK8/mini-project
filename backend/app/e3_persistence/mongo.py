@@ -27,6 +27,7 @@ class MongoConnectionManager:
         self._client_factory = client_factory
         self._client: Any | None = None
         self._database: AsyncDatabase[dict[str, Any]] | None = None
+        self._indexes_ready = False
 
     @property
     def configured(self) -> bool:
@@ -39,6 +40,13 @@ class MongoConnectionManager:
     @property
     def client(self) -> Any | None:
         return self._client
+
+    @property
+    def indexes_ready(self) -> bool:
+        return self._indexes_ready
+
+    def mark_indexes_ready(self, ready: bool) -> None:
+        self._indexes_ready = ready
 
     async def start(self) -> None:
         """Create a client only when configured; connectivity is checked separately."""
@@ -64,6 +72,7 @@ class MongoConnectionManager:
             await self._client.close()
             self._client = None
             self._database = None
+            self._indexes_ready = False
 
 
 async def get_database(request: Request) -> AsyncDatabase[dict[str, Any]]:
@@ -73,6 +82,11 @@ async def get_database(request: Request) -> AsyncDatabase[dict[str, Any]]:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Database-backed features are unavailable because MongoDB is not configured.",
+        )
+    if not manager.indexes_ready:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database-backed features are unavailable until index readiness is verified.",
         )
     return manager.database
 
@@ -86,4 +100,6 @@ async def database_readiness(manager: MongoConnectionManager) -> str:
     except (PyMongoError, RuntimeError):
         logger.exception("MongoDB readiness ping failed")
         return "unavailable"
+    if not manager.indexes_ready:
+        return "indexes_not_ready"
     return "connected"

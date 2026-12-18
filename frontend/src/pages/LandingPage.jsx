@@ -39,6 +39,24 @@ export default function LandingPage() {
   const [catalogState, setCatalogState] = useState("loading");
   const [nextBooking, setNextBooking] = useState(null);
   const [bookingState, setBookingState] = useState(user ? "loading" : "guest");
+  const [announcements, setAnnouncements] = useState([]);
+  const [announcementState, setAnnouncementState] = useState("loading");
+
+  useEffect(() => {
+    let active = true;
+    apiRequest("/api/announcements/active")
+      .then((items) => {
+        if (!active) return;
+        setAnnouncements(items);
+        setAnnouncementState(items.length ? "ready" : "empty");
+      })
+      .catch(() => {
+        if (!active) return;
+        setAnnouncements([]);
+        setAnnouncementState("error");
+      });
+    return () => { active = false; };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -107,6 +125,24 @@ export default function LandingPage() {
   return (
     <SiteShell>
       <main>
+        {announcementState !== "empty" && (
+          <section className="student-announcements" aria-label="Active announcements">
+            {announcementState === "loading" && (
+              <p className="setup-notice" role="status">Loading announcements…</p>
+            )}
+            {announcementState === "error" && (
+              <p className="global-error" role="alert">
+                Announcements could not be loaded. Please try again later.
+              </p>
+            )}
+            {announcementState === "ready" && announcements.map((announcement) => (
+              <article className="student-announcement" key={announcement.announcement_id}>
+                <strong>Announcement</strong>
+                <p>{announcement.content}</p>
+              </article>
+            ))}
+          </section>
+        )}
         <section className="hero-banner">
           <div className="hero-image-placeholder" aria-hidden="true" />
           <div className="hero-content">

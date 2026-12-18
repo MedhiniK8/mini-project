@@ -20,7 +20,7 @@ from app.e3_persistence.catalog import (
     sport_id_for,
 )
 from app.e3_persistence.facility import (
-    add_court,
+    add_court_with_operating_hours,
     add_equipment,
     replace_court_operating_hours,
     set_court_active,
@@ -194,14 +194,25 @@ async def apply_facility_config(
         if existing is None:
             if item.capacity is None:
                 raise ValueError("New courts require an explicit approved capacity.")
-            await add_court(
+            await add_court_with_operating_hours(
                 database,
                 court_id,
                 sport_id,
                 item.court_number,
+                str(item.court_number),
                 item.capacity,
                 item.timezone,
+                [
+                    {
+                        "weekday": hours.weekday,
+                        "opens_at": hours.opens_at.strftime("%H:%M"),
+                        "closes_at": hours.closes_at.strftime("%H:%M"),
+                    }
+                    for hours in item.operating_hours
+                ],
+                item.active is not False,
             )
+            continue
         elif (
             existing.get("sport_id") != sport_id
             or existing.get("court_number") != item.court_number
@@ -210,8 +221,6 @@ async def apply_facility_config(
         elif item.capacity is not None:
             await set_court_capacity(database, court_id, item.capacity)
         await set_court_timezone(database, court_id, item.timezone)
-        if item.active is not None:
-            await set_court_active(database, court_id, item.active)
         await replace_court_operating_hours(
             database,
             court_id,
@@ -224,6 +233,8 @@ async def apply_facility_config(
                 for hours in item.operating_hours
             ],
         )
+        if item.active is not None:
+            await set_court_active(database, court_id, item.active)
 
     for item in config.equipment:
         equipment_id = str(item.equipment_id)

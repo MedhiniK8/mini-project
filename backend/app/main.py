@@ -1,23 +1,34 @@
 """FastAPI application factory and MongoDB lifespan ownership."""
 
+import asyncio
 from contextlib import asynccontextmanager
 from collections.abc import AsyncIterator
+import logging
+from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from pymongo.asynchronous.database import AsyncDatabase
+from pymongo.errors import PyMongoError
 
 from app.config import Settings
 from app.e1_concurrency import InMemoryConcurrencyService
+from app.e3_persistence.index_readiness import initialize_database_indexes
 from app.e3_persistence.mongo import MongoConnectionManager
+from app.e3_persistence.outbox import deliver_calendar_events
 from app.e4_communication.admin_facility_routes import router as facility_admin_router
+from app.e4_communication.admin_routes import router as admin_router
+from app.e4_communication.admin_module_routes import router as admin_module_router
 from app.e4_communication.auth_routes import router as auth_router
 from app.e4_communication.booking_routes import router as booking_router
 from app.e4_communication.catalog_routes import router as catalog_router
 from app.e4_communication.live_updates import CalendarBroadcaster, calendar_websocket
 from app.e4_communication.routes import router
+
+_LOGGER = logging.getLogger(__name__)
 
 
 def create_app(
@@ -36,10 +47,24 @@ def create_app(
         app.state.settings = configured_settings
         app.state.concurrency = concurrency
         app.state.calendar_updates = calendar_updates
+        outbox_task: asyncio.Task[None] | None = None
         try:
             await manager.start()
+            if manager.database is not None:
+                await initialize_database_indexes(manager.database)
+                manager.mark_indexes_ready(True)
+                outbox_task = asyncio.create_task(
+                    _calendar_outbox_loop(manager.database, calendar_updates)
+                )
             yield
         finally:
+            if outbox_task is not None:
+                outbox_task.cancel()
+                try:
+                    await outbox_task
+                except asyncio.CancelledError:
+                    pass
+            manager.mark_indexes_ready(False)
             await manager.close()
 
     application = FastAPI(
@@ -57,7 +82,10 @@ def create_app(
         request: Request,
         error: RequestValidationError,
     ) -> JSONResponse:
-        if request.url.path.startswith("/api/auth/"):
+        if request.url.path.startswith("/api/auth/") or request.url.path in {
+            "/api/admin/register",
+            "/api/admin/login",
+        }:
             details = [
                 {"loc": item["loc"], "msg": item["msg"], "type": item["type"]}
                 for item in error.errors()
@@ -79,6 +107,8 @@ def create_app(
     )
     application.include_router(auth_router)
     application.include_router(facility_admin_router)
+    application.include_router(admin_router)
+    application.include_router(admin_module_router)
     application.include_router(catalog_router)
     application.include_router(booking_router)
     application.include_router(router)
@@ -88,6 +118,18 @@ def create_app(
         name="court_calendar_updates",
     )
     return application
+
+
+async def _calendar_outbox_loop(
+    database: AsyncDatabase[dict[str, Any]],
+    broadcaster: CalendarBroadcaster,
+) -> None:
+    while True:
+        try:
+            await deliver_calendar_events(database, broadcaster)
+        except PyMongoError:
+            _LOGGER.exception("Calendar notification outbox processing failed")
+        await asyncio.sleep(1)
 
 
 app = create_app()

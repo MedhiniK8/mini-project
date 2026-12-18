@@ -11,6 +11,7 @@ from pymongo import ASCENDING
 from pymongo.asynchronous.database import AsyncDatabase
 
 from app.contracts.booking import BookingRequest
+from app.e3_persistence.outbox import enqueue_calendar_event, new_calendar_event_id
 
 
 class BookingConflict(Exception):
@@ -189,6 +190,7 @@ async def _check_booking_configuration(
             "court_id": court_id,
             "start": {"$lt": end},
             "end": {"$gt": start},
+            "status": {"$ne": "cancelled"},
         },
         session=session,
     )
@@ -246,7 +248,6 @@ async def create_booking(
     user_id: str,
     idempotency_key: str,
 ) -> dict[str, Any]:
-    await ensure_booking_indexes(database)
     fingerprint = request_fingerprint(request)
     existing = await database["bookings"].find_one(
         {"user_id": user_id, "idempotency_key": idempotency_key}
@@ -262,6 +263,7 @@ async def create_booking(
     _minute_claims(start, end, court["timezone"])
     booking_id = str(uuid4())
     reference = f"SB-{uuid4().hex[:10].upper()}"
+    event_id = new_calendar_event_id()
     now = datetime.now(timezone.utc)
     equipment_requests = [
         {"equipment_id": str(item.equipment_id), "quantity": item.quantity}
@@ -361,6 +363,7 @@ async def create_booking(
             "created_at": now,
         }
         await database["bookings"].insert_one(booking, session=session)
+        await enqueue_calendar_event(database, booking["court_id"], event_id, session)
         return booking
 
     async with database.client.start_session() as session:
@@ -418,7 +421,8 @@ async def cancel_booking(
     booking_id: str,
     user_id: str,
 ) -> dict[str, Any]:
-    await ensure_booking_indexes(database)
+    event_id = new_calendar_event_id()
+
     async def transaction_body(session: Any) -> dict[str, Any]:
         booking = await database["bookings"].find_one(
             {"booking_id": booking_id, "user_id": user_id},
@@ -457,6 +461,8 @@ async def cancel_booking(
             {"booking_id": booking_id}, session=session
         )
         booking["status"] = "cancelled"
+        if court_id:
+            await enqueue_calendar_event(database, court_id, event_id, session)
         return booking
 
     async with database.client.start_session() as session:

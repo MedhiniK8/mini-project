@@ -1,7 +1,7 @@
 """Student login, logout, and cookie-backed session routes."""
 
 import secrets
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
@@ -11,6 +11,7 @@ from pymongo.errors import PyMongoError
 from app.config import Settings
 from app.e3_persistence.authentication import (
     InvalidCredentials,
+    authenticate_account,
     authenticate_student,
     change_student_password,
     create_session,
@@ -20,6 +21,7 @@ from app.e3_persistence.authentication import (
 )
 from app.contracts.registration import validate_full_name_text, validate_mobile_text
 from app.e3_persistence.mongo import get_database
+from app.e4_communication.rate_limiting import check_rate_limit
 
 
 router = APIRouter(prefix="/api/auth")
@@ -42,6 +44,20 @@ class StudentView(BaseModel):
 
 class SessionResponse(BaseModel):
     user: StudentView
+    csrf_token: str
+
+
+class CommonAdminView(BaseModel):
+    id: str
+    full_name: str
+    email: str
+    mobile_number: str
+    account_type: Literal["admin"] = "admin"
+
+
+class CommonLoginResponse(BaseModel):
+    account_type: Literal["student", "admin"]
+    user: StudentView | CommonAdminView
     csrf_token: str
 
 
@@ -118,6 +134,11 @@ async def require_student(
             detail="Your session has expired. Please log in again.",
         )
     session, user = result
+    if session.get("account_type", "student") != "student":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Student access required.",
+        )
     if request.method not in {"GET", "HEAD", "OPTIONS"}:
         origin = request.headers.get("origin")
         csrf = request.headers.get("x-csrf-token")
@@ -146,7 +167,10 @@ async def optional_student(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Authentication storage is temporarily unavailable.",
         ) from error
-    return result[1] if result is not None else None
+    if result is None:
+        return None
+    session, user = result
+    return user if session.get("account_type", "student") == "student" else None
 
 
 @router.post("/login", response_model=SessionResponse)
@@ -172,6 +196,8 @@ async def login(
             database,
             user["usn"],
             settings.session_lifetime_seconds,
+            account_type="student",
+            user_id=user.get("_id"),
         )
     except InvalidCredentials:
         raise HTTPException(
@@ -194,6 +220,80 @@ async def login(
         path="/",
     )
     return SessionResponse(user=_student_view(user), csrf_token=csrf_token)
+
+
+@router.post("/common-login", response_model=CommonLoginResponse)
+async def common_login(
+    payload: LoginRequest,
+    request: Request,
+    response: Response,
+    database: AsyncDatabase[dict[str, Any]] = Depends(get_database),
+) -> CommonLoginResponse:
+    settings: Settings = request.app.state.settings
+    if request.headers.get("origin") != settings.frontend_origin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="The request could not be verified.",
+        )
+    try:
+        client_host = getattr(request.client, "host", "unknown")
+        await check_rate_limit(database, request, "common-login", client_host, 20)
+        await check_rate_limit(database, request, "common-login-email", payload.email, 10)
+        account_type, account = await authenticate_account(
+            database,
+            payload.email,
+            payload.password.get_secret_value(),
+        )
+    except InvalidCredentials:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Email or password is incorrect.",
+        ) from None
+    except HTTPException:
+        raise
+    except PyMongoError as error:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Login is temporarily unavailable.",
+        ) from error
+
+    try:
+        token, csrf_token, _ = await create_session(
+            database,
+            account.get("usn") if account_type == "student" else None,
+            settings.session_lifetime_seconds,
+            account_type=account_type,
+            user_id=account.get("_id"),
+        )
+    except PyMongoError as error:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Login is temporarily unavailable.",
+        ) from error
+
+    response.set_cookie(
+        key=settings.session_cookie_name,
+        value=token,
+        max_age=settings.session_lifetime_seconds,
+        httponly=True,
+        secure=settings.session_cookie_secure,
+        samesite="strict",
+        path="/",
+    )
+    if account_type == "admin":
+        user_view: StudentView | CommonAdminView = CommonAdminView(
+            id=str(account["_id"]),
+            full_name=account["full_name"],
+            email=account["email"],
+            mobile_number=account["mobile_number"],
+        )
+    else:
+        user_view = _student_view(account)
+    return CommonLoginResponse(
+        account_type=account_type,
+        user=user_view,
+        csrf_token=csrf_token,
+    )
 
 
 @router.get("/me", response_model=SessionResponse)
