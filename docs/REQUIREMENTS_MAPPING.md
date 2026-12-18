@@ -20,7 +20,7 @@
 | FR-18 Cancellation | E1/E3/E4 | Browser cancellation updated My Bookings and removed minute/equipment claims in Atlas | Test used isolated database |
 | Settings | E4/E3 | Name/mobile update; identity fields read-only; password change revokes other sessions | Not verified against Atlas in this run |
 | About Us | Frontend | Public page without invented institutional details | None |
-| FR-15/16/17 Administration | E4/E3 | Protected bearer-token API updates sport limits and individual court capacities in MongoDB | Full admin dashboard and broader administration workflows are deferred |
+| FR-15/16/17 Administration | E4/E3/React | Protected session-based Admin pages cover the dashboard, announcements, read-only bookings, blockouts, sport limits, court configuration, and equipment management; legacy bearer-token facility endpoints remain available | Replica-set startup, transaction, and concurrency integration tests require `TEST_MONGODB_URI` and were skipped during this audit |
 
 ## Facility setup state
 

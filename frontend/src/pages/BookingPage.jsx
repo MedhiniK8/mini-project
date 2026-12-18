@@ -255,6 +255,7 @@ function makeRequestKey() {
 export default function BookingPage() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
+  const processedCalendarEvents = useRef(new Set());
   const {
     user,
     csrfToken,
@@ -421,6 +422,13 @@ export default function BookingPage() {
       try {
         const message = JSON.parse(event.data);
         if (message.type === "calendar.changed" && message.court_id === courtId) {
+          if (message.event_id && processedCalendarEvents.current.has(message.event_id)) return;
+          if (message.event_id) {
+            processedCalendarEvents.current.add(message.event_id);
+            if (processedCalendarEvents.current.size > 500) {
+              processedCalendarEvents.current.delete(processedCalendarEvents.current.values().next().value);
+            }
+          }
           refreshCalendar().catch((requestError) => {
             setCalendarError(requestErrorMessage(requestError, "calendar"));
           });

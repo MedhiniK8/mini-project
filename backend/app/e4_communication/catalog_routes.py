@@ -13,6 +13,7 @@ from app.e3_persistence.calendar import court_calendar, local_today
 from app.e3_persistence.catalog import list_courts, list_sports
 from app.e3_persistence.mongo import get_database
 from app.e4_communication.auth_routes import optional_student
+from app.e3_persistence.announcements import list_active_announcements
 
 
 router = APIRouter(prefix="/api")
@@ -25,6 +26,28 @@ async def site_information() -> dict[str, str]:
         "name": "CourtSide",
         "description": "A student-focused sports venue and equipment booking system.",
     }
+
+
+@router.get("/announcements/active")
+async def active_student_announcements(
+    database: AsyncDatabase[dict[str, Any]] = Depends(get_database),
+) -> list[dict[str, Any]]:
+    try:
+        documents = await list_active_announcements(database)
+    except PyMongoError as error:
+        raise HTTPException(
+            status_code=503,
+            detail="Announcements are temporarily unavailable.",
+        ) from error
+    results = []
+    for document in documents:
+        results.append({
+            "announcement_id": document["announcement_id"],
+            "content": document["content"],
+            "start_at": document["start_at"].isoformat(),
+            "end_at": document["end_at"].isoformat(),
+        })
+    return results
 
 
 @router.get("/sports")

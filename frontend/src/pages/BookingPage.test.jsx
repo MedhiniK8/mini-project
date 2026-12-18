@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { AuthProvider } from "../auth.jsx";
+import { AdminAuthProvider } from "../adminAuth.jsx";
 import LoginPage from "./LoginPage.jsx";
 import BookingPage from "./BookingPage.jsx";
 
@@ -71,6 +72,16 @@ function setupFetch({
     if (url.pathname === "/api/auth/me") {
       if (authMeResponse) return authMeResponse;
       return response({
+        csrf_token: "test-csrf-token",
+        user: { full_name: "Mira Reddy", usn: "01fe26bcs001", email: "student@gmail.com" },
+      });
+    }
+    if (url.pathname === "/api/admin/me") {
+      return response({ detail: "Not logged in." }, 401);
+    }
+    if (url.pathname === "/api/auth/common-login" && options.method === "POST") {
+      return response({
+        account_type: "student",
         csrf_token: "test-csrf-token",
         user: { full_name: "Mira Reddy", usn: "01fe26bcs001", email: "student@gmail.com" },
       });
@@ -153,10 +164,12 @@ function renderBooking() {
   return render(
     <MemoryRouter initialEntries={["/booking"]}>
       <AuthProvider>
-        <Routes>
-          <Route path="/booking" element={<BookingPage />} />
-          <Route path="/login" element={<LoginPage />} />
-        </Routes>
+        <AdminAuthProvider>
+          <Routes>
+            <Route path="/booking" element={<BookingPage />} />
+            <Route path="/login" element={<LoginPage />} />
+          </Routes>
+        </AdminAuthProvider>
       </AuthProvider>
     </MemoryRouter>,
   );
