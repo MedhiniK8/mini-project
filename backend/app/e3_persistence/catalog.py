@@ -95,7 +95,6 @@ async def seed_required_sports(database: AsyncDatabase[dict[str, Any]]) -> None:
 
 
 async def list_sports(database: AsyncDatabase[dict[str, Any]]) -> list[dict[str, Any]]:
-    await ensure_catalog_indexes(database)
     await seed_required_sports(database)
     cursor = database["sports"].find({"active": True}).sort("name", ASCENDING)
     results = []
@@ -124,7 +123,6 @@ async def list_courts(
     database: AsyncDatabase[dict[str, Any]],
     sport_id: str,
 ) -> list[dict[str, Any]]:
-    await ensure_catalog_indexes(database)
     cursor = database["courts"].find(
         {"sport_id": sport_id, "active": True}
     ).sort("court_number", ASCENDING)
@@ -196,7 +194,6 @@ async def list_equipment(
     database: AsyncDatabase[dict[str, Any]],
     sport_id: str,
 ) -> list[dict[str, Any]]:
-    await ensure_catalog_indexes(database)
     cursor = database["equipment_items"].find(
         {"active": True, "sport_id": sport_id}
     ).sort("name", ASCENDING)

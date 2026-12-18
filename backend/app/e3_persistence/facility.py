@@ -27,6 +27,35 @@ class OperatingHour(TypedDict):
     closes_at: str
 
 
+def _normalize_operating_hours(
+    weekly_hours: Sequence[OperatingHour],
+    *,
+    require_nonempty: bool = True,
+) -> dict[int, tuple[time, time]]:
+    hours_by_weekday: dict[int, tuple[time, time]] = {}
+    for entry in weekly_hours:
+        weekday = entry["weekday"]
+        opens_at = time.fromisoformat(entry["opens_at"])
+        closes_at = time.fromisoformat(entry["closes_at"])
+        if (
+            type(weekday) is not int
+            or not 0 <= weekday <= 6
+            or weekday in hours_by_weekday
+            or opens_at.tzinfo is not None
+            or closes_at.tzinfo is not None
+            or opens_at.second
+            or opens_at.microsecond
+            or closes_at.second
+            or closes_at.microsecond
+            or opens_at >= closes_at
+        ):
+            raise ValueError("Each weekday must have one valid, same-day HH:MM interval.")
+        hours_by_weekday[weekday] = (opens_at, closes_at)
+    if require_nonempty and not hours_by_weekday:
+        raise ValueError("At least one operating day must be configured.")
+    return hours_by_weekday
+
+
 async def _bump_revision(
     database: AsyncDatabase[dict[str, Any]],
     collection_name: str,
@@ -78,11 +107,88 @@ async def add_court(
         "court_number": court_number,
         "capacity": capacity,
         "timezone": timezone_name,
-        "active": True,
+        "active": False,
         "configuration_revision": 0,
     }
     await database["courts"].insert_one(document)
     return document
+
+
+async def add_court_with_operating_hours(
+    database: AsyncDatabase[dict[str, Any]],
+    court_id: str,
+    sport_id: str,
+    court_number: str | int,
+    court_name: str,
+    capacity: int,
+    timezone_name: str,
+    weekly_hours: Sequence[OperatingHour],
+    active: bool,
+) -> dict[str, Any]:
+    if (
+        type(capacity) is not int
+        or capacity <= 0
+        or isinstance(court_number, bool)
+        or not str(court_number).strip()
+        or not court_name.strip()
+        or type(active) is not bool
+    ):
+        raise ValueError("Court identity, capacity, and active state must be valid.")
+    court_id = str(UUID(court_id))
+    sport_id = str(UUID(sport_id))
+    ZoneInfo(timezone_name)
+    hours_by_weekday = _normalize_operating_hours(weekly_hours)
+
+    async def transaction_body(session: Any) -> dict[str, Any]:
+        await _bump_revision(
+            database,
+            "sports",
+            "sport_id",
+            sport_id,
+            "configuration_revision",
+            session,
+        )
+        sport = await database["sports"].find_one(
+            {"sport_id": sport_id, "active": True},
+            {"min_players": 1},
+            session=session,
+        )
+        if sport is None:
+            raise FacilityRecordNotFound("Active sport was not found.")
+        if (
+            isinstance(sport.get("min_players"), int)
+            and capacity < sport["min_players"]
+        ):
+            raise ValueError("Court capacity cannot be below the sport's minimum players.")
+
+        court = {
+            "court_id": court_id,
+            "sport_id": sport_id,
+            "court_number": court_number,
+            "court_name": court_name.strip(),
+            "capacity": capacity,
+            "timezone": timezone_name,
+            "active": active,
+            "configuration_revision": 0,
+        }
+        await database["courts"].insert_one(court, session=session)
+        await database["court_operating_hours"].insert_many(
+            [
+                {
+                    "court_id": court_id,
+                    "weekday": weekday,
+                    "opens_at": opens_at.isoformat(timespec="minutes"),
+                    "closes_at": closes_at.isoformat(timespec="minutes"),
+                }
+                for weekday, (opens_at, closes_at) in sorted(hours_by_weekday.items())
+            ],
+            ordered=True,
+            session=session,
+        )
+        return court
+
+    async with database.client.start_session() as session:
+        return await session.with_transaction(transaction_body)
 
 
 async def set_court_active(
@@ -94,6 +200,44 @@ async def set_court_active(
         await _bump_revision(
             database, "courts", "court_id", court_id, "configuration_revision", session
         )
+        if active:
+            court = await database["courts"].find_one(
+                {"court_id": court_id},
+                {"timezone": 1},
+                session=session,
+            )
+            if court is None:
+                raise FacilityRecordNotFound("Court record was not found.")
+            if not court.get("timezone"):
+                raise FacilityConfigurationConflict(
+                    "A court requires a timezone before it can be activated."
+                )
+            try:
+                ZoneInfo(court["timezone"])
+            except (KeyError, TypeError, ValueError) as error:
+                raise FacilityConfigurationConflict(
+                    "A court requires a valid timezone before it can be activated."
+                ) from error
+            hours_cursor = database["court_operating_hours"].find(
+                {"court_id": court_id},
+                session=session,
+            )
+            hours = await hours_cursor.to_list(length=7)
+            try:
+                _normalize_operating_hours(
+                    [
+                        {
+                            "weekday": item["weekday"],
+                            "opens_at": item["opens_at"],
+                            "closes_at": item["closes_at"],
+                        }
+                        for item in hours
+                    ]
+                )
+            except (KeyError, TypeError, ValueError) as error:
+                raise FacilityConfigurationConflict(
+                    "A court requires valid operating hours before it can be activated."
+                ) from error
         if not active:
             booking = await database["bookings"].find_one(
                 {
@@ -274,25 +418,10 @@ async def replace_court_operating_hours(
     court_id: str,
     weekly_hours: Sequence[OperatingHour],
 ) -> None:
-    hours_by_weekday: dict[int, tuple[time, time]] = {}
-    for entry in weekly_hours:
-        weekday = entry["weekday"]
-        opens_at = time.fromisoformat(entry["opens_at"])
-        closes_at = time.fromisoformat(entry["closes_at"])
-        if (
-            type(weekday) is not int
-            or not 0 <= weekday <= 6
-            or weekday in hours_by_weekday
-            or opens_at.tzinfo is not None
-            or closes_at.tzinfo is not None
-            or opens_at.second
-            or opens_at.microsecond
-            or closes_at.second
-            or closes_at.microsecond
-            or opens_at >= closes_at
-        ):
-            raise ValueError("Each weekday must have one valid, same-day HH:MM interval.")
-        hours_by_weekday[weekday] = (opens_at, closes_at)
+    hours_by_weekday = _normalize_operating_hours(
+        weekly_hours,
+        require_nonempty=False,
+    )
 
     async def transaction_body(session: Any) -> None:
         await _bump_revision(
