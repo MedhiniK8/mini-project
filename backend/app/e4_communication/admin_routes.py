@@ -15,7 +15,7 @@ from app.e3_persistence.admin_accounts import (
     AdminEmailConflict,
     AdminCredentialsError,
     authenticate_admin,
-    register_admin,
+    register_admin_with_session,
 )
 from app.e3_persistence.authentication import create_session, get_session, delete_session
 from app.e3_persistence.mongo import get_database
@@ -163,28 +163,19 @@ async def register(
         raise HTTPException(status_code=403, detail="Administrator registration secret is invalid.")
 
     try:
-        admin = await register_admin(
+        admin, token, csrf_token, _ = await register_admin_with_session(
             database,
             payload.full_name,
             payload.email,
             payload.mobile_number,
             payload.password.get_secret_value(),
+            settings.session_lifetime_seconds,
         )
     except AdminEmailConflict:
         raise HTTPException(status_code=409, detail="An account with this email already exists.")
     except PyMongoError:
         raise HTTPException(status_code=503, detail="Administrator registration is temporarily unavailable.")
 
-    try:
-        token, csrf_token, _ = await create_session(
-            database,
-            None,
-            settings.session_lifetime_seconds,
-            account_type="admin",
-            user_id=admin["_id"],
-        )
-    except PyMongoError as error:
-        raise HTTPException(status_code=503, detail="Administrator session could not be created.") from error
     response.set_cookie(
         key=settings.session_cookie_name,
         value=token,

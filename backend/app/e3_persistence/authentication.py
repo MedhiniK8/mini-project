@@ -91,6 +91,27 @@ async def create_session(
 ) -> tuple[str, str, datetime]:
     if lifetime_seconds <= 0:
         raise ValueError("Session lifetime must be positive.")
+    token, csrf_token, expires_at, document = build_session_record(
+        student_usn, lifetime_seconds, account_type, user_id
+    )
+
+    async def transaction_body(session: Any) -> None:
+        await database["sessions"].insert_one(document, session=session)
+
+    async with database.client.start_session() as session:
+        await session.with_transaction(transaction_body)
+    return token, csrf_token, expires_at
+
+
+def build_session_record(
+    student_usn: str | None,
+    lifetime_seconds: int,
+    account_type: str = "student",
+    user_id: ObjectId | str | None = None,
+) -> tuple[str, str, datetime, dict[str, Any]]:
+    """Build a session document for insertion in an existing transaction."""
+    if lifetime_seconds <= 0:
+        raise ValueError("Session lifetime must be positive.")
     token = secrets.token_urlsafe(32)
     csrf_token = secrets.token_urlsafe(32)
     expires_at = datetime.now(timezone.utc) + timedelta(seconds=lifetime_seconds)
@@ -105,12 +126,7 @@ async def create_session(
     }
     if student_usn is not None:
         document["usn"] = student_usn
-    async def transaction_body(session: Any) -> None:
-        await database["sessions"].insert_one(document, session=session)
-
-    async with database.client.start_session() as session:
-        await session.with_transaction(transaction_body)
-    return token, csrf_token, expires_at
+    return token, csrf_token, expires_at, document
 
 
 async def get_session(

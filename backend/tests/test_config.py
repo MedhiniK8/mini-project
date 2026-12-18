@@ -1,0 +1,82 @@
+"""Frontend-origin and settings validation tests."""
+
+import pytest
+from pydantic import SecretStr, ValidationError
+
+from app.config import Settings
+
+
+@pytest.mark.parametrize(
+    ("origin", "expected"),
+    [
+        ("http://localhost:5173", "http://localhost:5173"),
+        ("http://127.0.0.1:5173/", "http://127.0.0.1:5173"),
+        ("http://localhost:3000", "http://localhost:3000"),
+        ("  http://127.0.0.1:8080/  ", "http://127.0.0.1:8080"),
+        (
+            "https://mini-project-tan-nine.vercel.app",
+            "https://mini-project-tan-nine.vercel.app",
+        ),
+        (
+            "https://mini-project-tan-nine.vercel.app:443/",
+            "https://mini-project-tan-nine.vercel.app:443",
+        ),
+    ],
+)
+def test_frontend_origin_accepts_configured_hosts_and_normalizes(
+    origin: str,
+    expected: str,
+) -> None:
+    assert Settings(_env_file=None, frontend_origin=origin).frontend_origin == expected
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "http://example.com",
+        "https://example.com",
+        "https://mini-project-tan-nine.vercel.app:444",
+        "https://preview-mini-project-tan-nine.vercel.app",
+        "http://localhost",
+        "http://localhost:0",
+        "http://localhost:65536",
+        "http://localhost:bad",
+        "http://localhost:5173/path",
+        "http://localhost:5173//",
+        "http://user@localhost:5173",
+        "http://@localhost:5173",
+        "http://user:pass@localhost:5173",
+        "http://localhost:5173?",
+        "http://localhost:5173#",
+        "http://localhost:5173/?query=1",
+        "not a url",
+        "http://[::1]:5173",
+    ],
+)
+def test_frontend_origin_rejects_unapproved_or_non_origin_urls(origin: str) -> None:
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, frontend_origin=origin)
+
+
+def test_origin_change_preserves_existing_security_and_database_settings() -> None:
+    settings = Settings(
+        _env_file=None,
+        mongodb_uri="mongodb://example.invalid",
+        mongodb_database="courtside-test",
+        mongodb_connect_timeout_ms=2000,
+        frontend_origin="https://mini-project-tan-nine.vercel.app",
+        admin_api_token="admin-test-token",
+        admin_registration_secret="registration-test-secret",
+        session_lifetime_seconds=3600,
+        session_cookie_secure=True,
+        session_cookie_name="courtside_session",
+    )
+
+    assert settings.mongodb_uri == "mongodb://example.invalid"
+    assert settings.mongodb_database == "courtside-test"
+    assert settings.mongodb_connect_timeout_ms == 2000
+    assert isinstance(settings.admin_api_token, SecretStr)
+    assert isinstance(settings.admin_registration_secret, SecretStr)
+    assert settings.session_lifetime_seconds == 3600
+    assert settings.session_cookie_secure is True
+    assert settings.session_cookie_name == "courtside_session"
