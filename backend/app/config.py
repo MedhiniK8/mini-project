@@ -63,21 +63,46 @@ class Settings(BaseSettings):
 
     @field_validator("frontend_origin")
     @classmethod
-    def frontend_origin_must_be_local(cls, value: str) -> str:
+    def frontend_origin_must_be_allowed(cls, value: str) -> str:
+        origin = value.strip()
         try:
-            parsed = urlsplit(value)
+            parsed = urlsplit(origin)
+            port = parsed.port
+        except ValueError:
+            parsed = None
+            port = None
+
+        if parsed is not None:
+            local_host = parsed.hostname in {"localhost", "127.0.0.1"}
             is_local_origin = (
                 parsed.scheme == "http"
-                and parsed.hostname in {"localhost", "127.0.0.1"}
-                and parsed.port is not None
-                and parsed.path in {"", "/"}
-                and not parsed.username
-                and not parsed.password
-                and not parsed.query
-                and not parsed.fragment
+                and local_host
+                and port is not None
+                and 1 <= port <= 65535
             )
-        except ValueError:
-            is_local_origin = False
-        if not is_local_origin:
-            raise ValueError("Frontend origin must be a configured local development origin")
-        return value.rstrip("/")
+            is_production_origin = (
+                parsed.scheme == "https"
+                and parsed.hostname == "mini-project-tan-nine.vercel.app"
+                and port in {None, 443}
+            )
+            has_no_credentials = (
+                parsed.username is None
+                and parsed.password is None
+                and "@" not in parsed.netloc
+            )
+            has_no_query_or_fragment = "?" not in origin and "#" not in origin
+            is_origin_only = parsed.path in {"", "/"}
+            is_valid_origin = (
+                (is_local_origin or is_production_origin)
+                and has_no_credentials
+                and has_no_query_or_fragment
+                and is_origin_only
+            )
+        else:
+            is_valid_origin = False
+
+        if not is_valid_origin:
+            raise ValueError(
+                "Frontend origin must be a local development origin or the configured production origin"
+            )
+        return origin.rstrip("/")
