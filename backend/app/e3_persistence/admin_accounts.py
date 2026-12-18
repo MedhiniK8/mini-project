@@ -86,52 +86,75 @@ async def _register_admin(
 ) -> tuple[dict[str, Any], tuple[str, str, datetime, dict[str, Any]] | None]:
     normalized_email = normalize_email(email)
     admin_id = session_context[1] if session_context is not None else ObjectId()
-    now = datetime.now(timezone.utc)
     password_hash = await hash_password(password)
 
     async def transaction_body(session: Any) -> dict[str, Any]:
-        existing_reservation = await database["account_emails"].find_one(
-            {"email": normalized_email},
-            session=session,
+        return await register_admin_in_transaction(
+            database,
+            full_name,
+            normalized_email,
+            mobile_number,
+            password_hash,
+            admin_id,
+            session,
+            session_context[0][3] if session_context is not None else None,
         )
-        if existing_reservation is not None:
-            raise AdminEmailConflict
 
-        existing_admin = await database["admins"].find_one(
-            {"email": normalized_email},
-            session=session,
-        )
-        if existing_admin is not None:
-            raise AdminEmailConflict
-        existing_student = await database["users"].find_one(
-            {
-                "$expr": {
-                    "$eq": [
-                        {
-                            "$toLower": {
-                                "$trim": {
-                                    "input": {"$ifNull": ["$email", ""]},
-                                }
-                            }
-                        },
-                        normalized_email,
-                    ]
-                }
-            },
-            session=session,
-        )
-        if existing_student is not None:
-            raise AdminEmailConflict
+    try:
+        async with database.client.start_session() as mongo_session:
+            admin = await mongo_session.with_transaction(transaction_body)
+            return admin, session_context[0] if session_context is not None else None
+    except DuplicateKeyError as error:
+        raise AdminEmailConflict from error
 
-        admin = {
-            "_id": admin_id,
-            "full_name": full_name,
-            "email": normalized_email,
-            "mobile_number": mobile_number,
-            "password_hash": password_hash,
-            "created_at": now,
-            "updated_at": now,
-        }
+
+async def register_admin_in_transaction(
+    database: AsyncDatabase[dict[str, Any]],
+    full_name: str,
+    email: str,
+    mobile_number: str,
+    password_hash: str,
+    admin_id: ObjectId,
+    session: Any,
+    session_document: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Create an admin and reserve its email in a caller-owned transaction."""
+    normalized_email = normalize_email(email)
+    existing_reservation = await database["account_emails"].find_one(
+        {"email": normalized_email}, session=session
+    )
+    existing_admin = await database["admins"].find_one(
+        {"email": normalized_email}, session=session
+    )
+    existing_student = await database["users"].find_one(
+        {
+            "$expr": {
+                "$eq": [
+                    {
+                        "$toLower": {
+                            "$trim": {"input": {"$ifNull": ["$email", ""]}}
+                        }
+                    },
+                    normalized_email,
+                ]
+            }
+        },
+        session=session,
+    )
+    if existing_reservation is not None or existing_admin is not None or existing_student is not None:
+        raise AdminEmailConflict
+
+    now = datetime.now(timezone.utc)
+    admin = {
+        "_id": admin_id,
+        "full_name": full_name,
+        "email": normalized_email,
+        "mobile_number": mobile_number,
+        "password_hash": password_hash,
+        "created_at": now,
+        "updated_at": now,
+    }
+    try:
         await database["admins"].insert_one(admin, session=session)
         await database["account_emails"].insert_one(
             {
@@ -142,18 +165,11 @@ async def _register_admin(
             },
             session=session,
         )
-        if session_context is not None:
-            await database["sessions"].insert_one(
-                session_context[0][3], session=session
-            )
-        return admin
-
-    try:
-        async with database.client.start_session() as mongo_session:
-            admin = await mongo_session.with_transaction(transaction_body)
-            return admin, session_context[0] if session_context is not None else None
+        if session_document is not None:
+            await database["sessions"].insert_one(session_document, session=session)
     except DuplicateKeyError as error:
         raise AdminEmailConflict from error
+    return admin
 
 
 async def authenticate_admin(

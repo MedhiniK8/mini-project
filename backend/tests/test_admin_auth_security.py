@@ -137,7 +137,7 @@ def test_admin_registration_rejects_missing_or_invalid_secret_safely(
     async def should_not_register(*_args, **_kwargs):
         raise AssertionError("Invalid registration secret reached persistence.")
 
-    monkeypatch.setattr(admin_routes, "register_admin_with_session", should_not_register)
+    monkeypatch.setattr(admin_routes, "start_registration_challenge", should_not_register)
     database = RateDatabase()
     settings = Settings(
         _env_file=None,
@@ -181,17 +181,14 @@ def test_admin_registration_email_rate_key_is_normalized_and_response_is_safe(
     admin_id = ObjectId()
     now = datetime.now(timezone.utc)
 
-    async def register_mock(_database, full_name, email, mobile_number, _password, _lifetime):
+    async def register_mock(_database, _settings, *, purpose, email, pending_registration):
+        assert purpose == "admin_registration"
         assert email == "admin@example.com"
-        return {
-            "_id": admin_id,
-            "full_name": full_name,
-            "email": email,
-            "mobile_number": mobile_number,
-            "password_hash": "$argon2id$never-return-this",
-        }, "session-token-secret", "csrf-visible", now
+        assert pending_registration["password_hash"].startswith("$argon2id$")
+        assert "registration_secret" not in pending_registration
+        return str(admin_id)
 
-    monkeypatch.setattr(admin_routes, "register_admin_with_session", register_mock)
+    monkeypatch.setattr(admin_routes, "start_registration_challenge", register_mock)
     settings = Settings(
         _env_file=None,
         mongodb_uri=None,
@@ -206,25 +203,88 @@ def test_admin_registration_email_rate_key_is_normalized_and_response_is_safe(
             headers={"Origin": settings.frontend_origin},
         )
 
-    assert response.status_code == 201
+    assert response.status_code == 202
     assert response.json() == {
-        "user": {
-            "id": str(admin_id),
-            "full_name": "Admin User",
-            "email": "admin@example.com",
-            "mobile_number": "9876543210",
-            "account_type": "admin",
-        },
-        "csrf_token": "csrf-visible",
+        "status": "verification_required",
+        "challenge_id": str(admin_id),
+        "expires_in_seconds": 300,
+        "resend_after_seconds": 60,
     }
     assert "password_hash" not in response.text
-    assert "session-token-secret" not in response.text
     assert "local-test-secret" not in response.text
     assert any(
         key.startswith("admin-register-email:admin@example.com:")
         for key in database.rates.keys
     )
-    assert response.cookies.get(settings.session_cookie_name) == "session-token-secret"
+    assert response.cookies.get(settings.session_cookie_name) is None
+
+
+@pytest.mark.parametrize(
+    "email",
+    [
+        "admin@a..b",
+        "@example.com",
+        "admin@",
+        "admin@@example.com",
+        ".admin@example.com",
+        "admin.@example.com",
+        "admin user@example.com",
+        "admin@-example.com",
+        "admin@example-.com",
+        "admin@example..com",
+        "admin@example.c@m",
+    ],
+)
+def test_admin_registration_rejects_malformed_email_before_challenge_creation(
+    monkeypatch: pytest.MonkeyPatch, email: str
+) -> None:
+    async def should_not_create_challenge(*_args, **_kwargs):
+        raise AssertionError("Malformed email reached OTP challenge creation.")
+
+    monkeypatch.setattr(admin_routes, "start_registration_challenge", should_not_create_challenge)
+    settings = Settings(
+        _env_file=None,
+        mongodb_uri=None,
+        admin_registration_secret=SecretStr("local-test-secret"),
+        frontend_origin="http://localhost:5173",
+    )
+    with _client(settings, RateDatabase()) as client:
+        response = client.post(
+            "/api/admin/register",
+            json={**_registration_body("local-test-secret"), "email": email},
+            headers={"Origin": settings.frontend_origin},
+        )
+
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"][-1] == "email"
+
+
+def test_admin_registration_accepts_normalized_non_student_domain_email(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    observed = {}
+
+    async def create_challenge(_database, _settings, *, email, pending_registration, **_kwargs):
+        observed["email"] = email
+        observed["pending_email"] = pending_registration["email"]
+        return str(ObjectId())
+
+    monkeypatch.setattr(admin_routes, "start_registration_challenge", create_challenge)
+    settings = Settings(
+        _env_file=None,
+        mongodb_uri=None,
+        admin_registration_secret=SecretStr("local-test-secret"),
+        frontend_origin="http://localhost:5173",
+    )
+    with _client(settings, RateDatabase()) as client:
+        response = client.post(
+            "/api/admin/register",
+            json={**_registration_body("local-test-secret"), "email": "  Admin@Example.org  "},
+            headers={"Origin": settings.frontend_origin},
+        )
+
+    assert response.status_code == 202
+    assert observed == {"email": "admin@example.org", "pending_email": "admin@example.org"}
 
 
 def test_admin_registration_reports_validation_and_storage_failures_safely(
@@ -241,7 +301,7 @@ def test_admin_registration_reports_validation_and_storage_failures_safely(
     async def storage_failure(*_args, **_kwargs):
         raise OperationFailure("internal database detail")
 
-    monkeypatch.setattr(admin_routes, "register_admin_with_session", storage_failure)
+    monkeypatch.setattr(admin_routes, "start_registration_challenge", storage_failure)
     with _client(settings, database) as client:
         invalid = client.post(
             "/api/admin/register",
@@ -274,19 +334,29 @@ def test_admin_registration_returns_conflict_for_duplicate_email(
         frontend_origin="http://localhost:5173",
     )
 
-    async def duplicate(*_args, **_kwargs):
-        raise AdminEmailConflict
+    calls = 0
 
-    monkeypatch.setattr(admin_routes, "register_admin_with_session", duplicate)
+    async def duplicate_or_new(*_args, **_kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise AdminEmailConflict
+        return str(ObjectId())
+
+    monkeypatch.setattr(admin_routes, "start_registration_challenge", duplicate_or_new)
     with _client(settings, RateDatabase()) as client:
-        response = client.post(
-            "/api/admin/register",
-            json=_registration_body("local-test-secret"),
-            headers={"Origin": settings.frontend_origin},
-        )
+        responses = [
+            client.post(
+                "/api/admin/register",
+                json=_registration_body("local-test-secret"),
+                headers={"Origin": settings.frontend_origin},
+            )
+            for _ in range(2)
+        ]
 
-    assert response.status_code == 409
-    assert response.json() == {"detail": "An account with this email already exists."}
+    duplicate, new = responses
+    assert duplicate.status_code == new.status_code == 202
+    assert duplicate.json() | {"challenge_id": new.json()["challenge_id"]} == new.json()
 
 
 @pytest.mark.asyncio

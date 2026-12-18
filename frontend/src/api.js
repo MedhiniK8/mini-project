@@ -71,21 +71,21 @@ export async function apiRequest(path, { method = "GET", body, csrfToken, header
 }
 
 export async function registerStudent(payload) {
-  const response = await fetch(new URL("/api/auth/register", API_BASE_URL), {
+  return apiRequest("/api/auth/register", { method: "POST", body: payload });
+}
+
+export async function verifyStudentRegistration(challenge_id, otp) {
+  return apiRequest("/api/auth/register/verify", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
+    body: { challenge_id, otp },
   });
-  const body = await response.json();
-  if (!response.ok) {
-    const error = new Error(
-      typeof body.detail === "string" ? body.detail : "Registration could not be completed.",
-    );
-    error.status = response.status;
-    error.detail = body.detail;
-    throw error;
-  }
-  return body;
+}
+
+export async function resendStudentRegistration(challenge_id) {
+  return apiRequest("/api/auth/register/resend", {
+    method: "POST",
+    body: { challenge_id },
+  });
 }
 
 export { API_BASE_URL };

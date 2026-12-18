@@ -107,6 +107,8 @@ class RegistrationRequest(BaseModel):
             raise ValueError("USN contains an unapproved branch code")
         if self.branch != match.group("branch").upper():
             raise ValueError("Branch must match the branch encoded in the USN")
+        if self.email != f"{self.usn}@{STUDENT_EMAIL_DOMAIN}":
+            raise ValueError("Email must be generated from the USN")
         if self.password.get_secret_value() != self.confirm_password.get_secret_value():
             raise ValueError("Password and confirmation must match")
         return self

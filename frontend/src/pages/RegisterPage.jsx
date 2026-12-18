@@ -1,6 +1,6 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { registerStudent } from "../api.js";
+import { registerStudent, resendStudentRegistration, verifyStudentRegistration } from "../api.js";
 import { BRANCH_CODES, validateRegistration } from "../registrationValidation.js";
 
 const initialValues = {
@@ -16,13 +16,26 @@ export default function RegisterPage() {
   const [values, setValues] = useState(initialValues);
   const [errors, setErrors] = useState({});
   const [formError, setFormError] = useState("");
+  const [notice, setNotice] = useState("");
   const [submitted, setSubmitted] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [verifying, setVerifying] = useState(false);
+  const [resending, setResending] = useState(false);
+  const [challengeId, setChallengeId] = useState("");
+  const [challengeEmail, setChallengeEmail] = useState("");
+  const [otp, setOtp] = useState("");
+  const [resendSeconds, setResendSeconds] = useState(0);
   const currentYear = new Date().getFullYear();
   const validation = useMemo(
     () => validateRegistration(values, currentYear),
     [values, currentYear],
   );
+
+  useEffect(() => {
+    if (!challengeId || resendSeconds <= 0) return undefined;
+    const timer = window.setTimeout(() => setResendSeconds((seconds) => seconds - 1), 1000);
+    return () => window.clearTimeout(timer);
+  }, [challengeId, resendSeconds]);
 
   function updateField(event) {
     const { name, value } = event.target;
@@ -35,6 +48,7 @@ export default function RegisterPage() {
 
   async function handleSubmit(event) {
     event.preventDefault();
+    if (submitting) return;
     const result = validateRegistration(values, currentYear);
     setErrors(result.errors);
     setSubmitted(true);
@@ -43,16 +57,19 @@ export default function RegisterPage() {
 
     setSubmitting(true);
     try {
-      await registerStudent({
+      const challenge = await registerStudent({
         ...values,
         usn: result.normalizedUsn,
         email: result.email,
       });
-      setFormError("");
+      setChallengeId(challenge.challenge_id);
+      setChallengeEmail(result.email);
       setValues(initialValues);
-      setErrors({});
+      setOtp("");
+      setResendSeconds(challenge.resend_after_seconds ?? 60);
       setSubmitted(false);
-      setFormError("Registration completed.");
+      setFormError("");
+      setNotice("If this registration can be completed, a verification code will be sent to the email address. Enter it below to finish registration.");
     } catch (error) {
       if (Array.isArray(error.detail)) {
         const backendErrors = {};
@@ -82,6 +99,46 @@ export default function RegisterPage() {
     }
   }
 
+  async function handleVerify(event) {
+    event.preventDefault();
+    if (otp.length !== 6 || verifying) return;
+    setVerifying(true);
+    setFormError("");
+    setNotice("");
+    try {
+      await verifyStudentRegistration(challengeId, otp);
+      setValues(initialValues);
+      setChallengeId("");
+      setChallengeEmail("");
+      setOtp("");
+      setResendSeconds(0);
+      setErrors({});
+      setSubmitted(false);
+      setFormError("Registration completed. You can now log in.");
+    } catch (error) {
+      setFormError(error.message);
+    } finally {
+      setVerifying(false);
+    }
+  }
+
+  async function handleResend() {
+    if (!challengeId || resendSeconds > 0 || resending) return;
+    setResending(true);
+    setFormError("");
+    setNotice("");
+    try {
+      const result = await resendStudentRegistration(challengeId);
+      setResendSeconds(result.resend_after_seconds ?? 60);
+      setOtp("");
+      setNotice("If this registration can be completed, a new verification code will be sent. The previous code may no longer be valid.");
+    } catch (error) {
+      setFormError(error.message);
+    } finally {
+      setResending(false);
+    }
+  }
+
   const fields = [
     { name: "full_name", label: "Full Name", autoComplete: "name" },
     { name: "usn", label: "USN", autoComplete: "username", autoCapitalize: "none" },
@@ -108,8 +165,9 @@ export default function RegisterPage() {
         <div className="auth-form-content">
           <p className="eyebrow">STUDENT ACCOUNT</p>
           <h2>Create your account</h2>
-          <p className="auth-intro">Enter your details to register.</p>
-          <form onSubmit={handleSubmit} noValidate>
+          <p className="auth-intro">{challengeId ? "Verify your email to finish registration." : "Enter your details to register."}</p>
+          <form onSubmit={challengeId ? handleVerify : handleSubmit} noValidate>
+            {!challengeId ? <>
             {fields.slice(0, 2).map((field) => (
               <FormField
                 key={field.name}
@@ -161,16 +219,39 @@ export default function RegisterPage() {
             ))}
 
             {formError && (
-              <p
-                className={submitted ? "form-message form-error" : "form-message form-success"}
-                role={submitted ? "alert" : "status"}
-              >
+              <p className={submitted ? "form-message form-error" : "form-message form-success"} role={submitted ? "alert" : "status"}>
                 {formError}
               </p>
             )}
+            {notice && <p className="form-message form-success" role="status">{notice}</p>}
             <button className="button auth-submit" type="submit" disabled={submitting}>
-              {submitting ? "Creating account…" : "Create account"}
+              {submitting ? "Sending code…" : "Continue with email verification"}
             </button>
+            </> : <>
+              <p className="auth-intro">Enter the six-digit code sent to <strong>{challengeEmail}</strong>. It expires in 5 minutes.</p>
+              <label className="form-field">
+                <span>Email verification code</span>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  name="otp"
+                  value={otp}
+                  onChange={(event) => setOtp(event.target.value.replace(/\D/g, "").slice(0, 6))}
+                  maxLength={6}
+                  pattern="[0-9]{6}"
+                  required
+                />
+              </label>
+              {formError && <p className="form-message form-error" role="alert">{formError}</p>}
+              {notice && <p className="form-message form-success" role="status">{notice}</p>}
+              <button className="button auth-submit" type="submit" disabled={verifying || otp.length !== 6}>
+                {verifying ? "Verifying…" : "Verify email and register"}
+              </button>
+              <button className="button" type="button" onClick={handleResend} disabled={resending || resendSeconds > 0}>
+                {resending ? "Sending…" : resendSeconds > 0 ? `Resend code in ${resendSeconds}s` : "Resend code"}
+              </button>
+            </>}
           </form>
           <p className="auth-switch">
             Already registered? <Link to="/login">Log in</Link>

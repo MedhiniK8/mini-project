@@ -177,6 +177,18 @@ REQUIRED_INDEXES = (
         "ix_email_outbox_status_lease",
         (("status", ASCENDING), ("lease_until", ASCENDING)),
     ),
+    IndexSpec(
+        "registration_challenges",
+        "uq_registration_challenges_email",
+        (("email", ASCENDING),),
+        unique=True,
+    ),
+    IndexSpec(
+        "registration_challenges",
+        "ttl_registration_challenges_expiry",
+        (("expires_at", ASCENDING),),
+        expire_after_seconds=0,
+    ),
 )
 
 

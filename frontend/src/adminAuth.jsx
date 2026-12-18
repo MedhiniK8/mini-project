@@ -58,13 +58,27 @@ export function AdminAuthProvider({ children }) {
   }, [acceptSession]);
 
   const register = useCallback(async (payload) => {
-    const session = await apiRequest("/api/admin/register", {
+    return apiRequest("/api/admin/register", {
       method: "POST",
       body: payload,
+    });
+  }, []);
+
+  const verifyRegistration = useCallback(async (challenge_id, otp) => {
+    const session = await apiRequest("/api/admin/register/verify", {
+      method: "POST",
+      body: { challenge_id, otp },
     });
     acceptSession(session);
     return session.user;
   }, [acceptSession]);
+
+  const resendRegistration = useCallback(async (challenge_id) => {
+    return apiRequest("/api/admin/register/resend", {
+      method: "POST",
+      body: { challenge_id },
+    });
+  }, []);
 
   const logout = useCallback(async () => {
     await apiRequest("/api/admin/logout", { method: "POST", csrfToken });
@@ -72,8 +86,8 @@ export function AdminAuthProvider({ children }) {
   }, [clearSession, csrfToken]);
 
   const value = useMemo(
-    () => ({ admin, csrfToken, loading, login, register, logout, acceptSession, clearSession }),
-    [admin, csrfToken, loading, login, register, logout, acceptSession, clearSession],
+    () => ({ admin, csrfToken, loading, login, register, verifyRegistration, resendRegistration, logout, acceptSession, clearSession }),
+    [admin, csrfToken, loading, login, register, verifyRegistration, resendRegistration, logout, acceptSession, clearSession],
   );
   return <AdminAuthContext.Provider value={value}>{children}</AdminAuthContext.Provider>;
 }

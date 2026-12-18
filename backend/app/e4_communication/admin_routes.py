@@ -1,5 +1,6 @@
 """Admin registration, login, sessions, and authorization."""
 
+import re
 import secrets
 from typing import Any
 
@@ -11,18 +12,60 @@ from pymongo.errors import PyMongoError
 
 from app.config import Settings
 from app.contracts.registration import validate_full_name_text, validate_mobile_text
+from app.contracts.registration_otp import (
+    RegistrationChallengeResponse,
+    RegistrationOtpRequest,
+    RegistrationResendRequest,
+    RegistrationResendResponse,
+)
 from app.e3_persistence.admin_accounts import (
     AdminEmailConflict,
     AdminCredentialsError,
     authenticate_admin,
-    register_admin_with_session,
 )
 from app.e3_persistence.authentication import create_session, get_session, delete_session
+from app.e3_persistence.email_outbox import EmailPayloadEncryptionUnavailable
+from app.e3_persistence.passwords import hash_password
+from app.e3_persistence.registration_otp import (
+    RegistrationChallengeConflict,
+    RegistrationChallengeUnavailable,
+    RegistrationEmailUnavailable,
+    RegistrationOtpCooldown,
+    RegistrationOtpInvalid,
+    registration_challenge_email,
+    resend_registration_challenge,
+    start_registration_challenge,
+    verify_registration_challenge,
+)
 from app.e3_persistence.mongo import get_database
 from app.e4_communication.rate_limiting import check_rate_limit
 
 
 router = APIRouter(prefix="/api/admin")
+
+_EMAIL_LOCAL_PART = re.compile(
+    r"[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*"
+)
+_EMAIL_DOMAIN_LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
+
+
+def _normalize_admin_email(value: str) -> str:
+    normalized = value.strip().lower()
+    if len(normalized) > 254 or any(char.isspace() for char in normalized):
+        raise ValueError("Enter a valid email address")
+    if normalized.count("@") != 1:
+        raise ValueError("Enter a valid email address")
+    local, domain = normalized.rsplit("@", 1)
+    if not local or len(local) > 64 or _EMAIL_LOCAL_PART.fullmatch(local) is None:
+        raise ValueError("Enter a valid email address")
+    labels = domain.split(".")
+    if (
+        len(domain) > 253
+        or len(labels) < 2
+        or any(not label or len(label) > 63 or _EMAIL_DOMAIN_LABEL.fullmatch(label) is None for label in labels)
+    ):
+        raise ValueError("Enter a valid email address")
+    return normalized
 
 class AdminRegistrationRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -42,10 +85,7 @@ class AdminRegistrationRequest(BaseModel):
     @field_validator("email")
     @classmethod
     def normalize_email(cls, value: str) -> str:
-        value = value.strip().lower()
-        if "@" not in value or "." not in value.rsplit("@", 1)[-1]:
-            raise ValueError("Enter a valid email address")
-        return value
+        return _normalize_admin_email(value)
 
     @field_validator("mobile_number")
     @classmethod
@@ -124,13 +164,12 @@ async def require_admin(
     return session, account
 
 
-@router.post("/register", status_code=status.HTTP_201_CREATED, response_model=AdminSessionResponse)
+@router.post("/register", status_code=status.HTTP_202_ACCEPTED, response_model=RegistrationChallengeResponse)
 async def register(
     payload: AdminRegistrationRequest,
     request: Request,
-    response: Response,
     database: AsyncDatabase[dict[str, Any]] = Depends(get_database),
-) -> AdminSessionResponse:
+) -> RegistrationChallengeResponse:
     settings: Settings = request.app.state.settings
     if request.headers.get("origin") != settings.frontend_origin:
         raise HTTPException(status_code=403, detail="The request could not be verified.")
@@ -163,19 +202,72 @@ async def register(
         raise HTTPException(status_code=403, detail="Administrator registration secret is invalid.")
 
     try:
-        admin, token, csrf_token, _ = await register_admin_with_session(
+        password_hash = await hash_password(payload.password.get_secret_value())
+        challenge_id = await start_registration_challenge(
             database,
-            payload.full_name,
-            payload.email,
-            payload.mobile_number,
-            payload.password.get_secret_value(),
-            settings.session_lifetime_seconds,
+            settings,
+            purpose="admin_registration",
+            email=payload.email,
+            pending_registration={
+                "full_name": payload.full_name,
+                "email": payload.email,
+                "mobile_number": payload.mobile_number,
+                "password_hash": password_hash,
+            },
         )
-    except AdminEmailConflict:
-        raise HTTPException(status_code=409, detail="An account with this email already exists.")
-    except PyMongoError:
-        raise HTTPException(status_code=503, detail="Administrator registration is temporarily unavailable.")
+    except (AdminEmailConflict, RegistrationChallengeConflict) as error:
+        # Keep duplicate registrations indistinguishable from newly issued challenges.
+        challenge_id = secrets.token_hex(12)
+    except (RegistrationEmailUnavailable, EmailPayloadEncryptionUnavailable) as error:
+        raise HTTPException(status_code=503, detail="Registration email service is unavailable.") from error
+    except HTTPException:
+        raise
+    except PyMongoError as error:
+        raise HTTPException(status_code=503, detail="Administrator registration is temporarily unavailable.") from error
+    return RegistrationChallengeResponse(status="verification_required", challenge_id=challenge_id)
 
+
+@router.post("/register/verify", response_model=AdminSessionResponse)
+async def verify_registration(
+    payload: RegistrationOtpRequest,
+    request: Request,
+    response: Response,
+    database: AsyncDatabase[dict[str, Any]] = Depends(get_database),
+) -> AdminSessionResponse:
+    settings: Settings = request.app.state.settings
+    if request.headers.get("origin") != settings.frontend_origin:
+        raise HTTPException(status_code=403, detail="The request could not be verified.")
+    try:
+        email = await registration_challenge_email(
+            database, "admin_registration", payload.challenge_id
+        )
+        await check_rate_limit(database, request, "admin-register-otp-verify-ip", getattr(request.client, "host", "unknown"), 20)
+        await check_rate_limit(database, request, "admin-register-otp-verify-email", email or payload.challenge_id, 10)
+        result = await verify_registration_challenge(
+            database,
+            settings,
+            purpose="admin_registration",
+            challenge_id=payload.challenge_id,
+            otp=payload.otp,
+            session_lifetime_seconds=settings.session_lifetime_seconds,
+        )
+    except (
+        RegistrationChallengeConflict,
+        RegistrationOtpInvalid,
+        RegistrationChallengeUnavailable,
+        RegistrationEmailUnavailable,
+        EmailPayloadEncryptionUnavailable,
+    ) as error:
+        raise HTTPException(
+            status_code=400,
+            detail="Verification code is invalid or expired.",
+        ) from error
+    except HTTPException:
+        raise
+    except PyMongoError as error:
+        raise HTTPException(status_code=503, detail="Registration verification is temporarily unavailable.") from error
+
+    token, csrf_token, _ = result["session"]
     response.set_cookie(
         key=settings.session_cookie_name,
         value=token,
@@ -185,8 +277,43 @@ async def register(
         samesite="strict",
         path="/",
     )
-    return AdminSessionResponse(user=_admin_view(admin), csrf_token=csrf_token)
+    return AdminSessionResponse(user=_admin_view(result["account"]), csrf_token=csrf_token)
 
+
+@router.post("/register/resend", response_model=RegistrationResendResponse)
+async def resend_registration(
+    payload: RegistrationResendRequest,
+    request: Request,
+    database: AsyncDatabase[dict[str, Any]] = Depends(get_database),
+) -> RegistrationResendResponse:
+    settings: Settings = request.app.state.settings
+    if request.headers.get("origin") != settings.frontend_origin:
+        raise HTTPException(status_code=403, detail="The request could not be verified.")
+    try:
+        email = await registration_challenge_email(
+            database, "admin_registration", payload.challenge_id
+        )
+        await check_rate_limit(database, request, "admin-register-otp-resend-ip", getattr(request.client, "host", "unknown"), 10)
+        await check_rate_limit(database, request, "admin-register-otp-resend-email", email or payload.challenge_id, 5)
+        await resend_registration_challenge(
+            database,
+            settings,
+            purpose="admin_registration",
+            challenge_id=payload.challenge_id,
+        )
+    except (
+        RegistrationOtpCooldown,
+        RegistrationChallengeUnavailable,
+        RegistrationEmailUnavailable,
+        EmailPayloadEncryptionUnavailable,
+    ):
+        # Cooldown, invalid IDs, expiry, and unavailable email keys all share one response.
+        return RegistrationResendResponse()
+    except HTTPException:
+        raise
+    except PyMongoError as error:
+        raise HTTPException(status_code=503, detail="Registration email service is unavailable.") from error
+    return RegistrationResendResponse()
 
 @router.post("/login", response_model=AdminSessionResponse)
 async def login(

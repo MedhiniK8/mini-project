@@ -4,14 +4,19 @@ from datetime import date
 from typing import Any
 from types import SimpleNamespace
 from copy import deepcopy
+import asyncio
+import re
 
 import pytest
 from argon2 import PasswordHasher
 from fastapi.testclient import TestClient
+from cryptography.fernet import Fernet
+from pydantic import SecretStr
 from pymongo.errors import ConnectionFailure, DuplicateKeyError
 
 from app.config import Settings
 from app.e3_persistence.mongo import get_database
+from app.e3_persistence.email_outbox import content_from_event
 from app.main import create_app
 
 
@@ -30,7 +35,8 @@ def valid_payload(**overrides: str) -> dict[str, str]:
 
 
 class FakeCollection:
-    def __init__(self) -> None:
+    def __init__(self, name: str = "") -> None:
+        self.name = name
         self.indexes: list[tuple[list[tuple[str, int]], dict[str, Any]]] = []
         self.documents: list[dict[str, Any]] = []
 
@@ -40,13 +46,79 @@ class FakeCollection:
 
     async def find_one(self, query: dict[str, Any], session=None) -> dict[str, Any] | None:
         for document in self.documents:
-            if all(document.get(field) == value for field, value in query.items()):
+            if self._matches(document, query):
                 return document.copy()
         return None
+
+    @staticmethod
+    def _matches(document: dict[str, Any], query: dict[str, Any]) -> bool:
+        for field, expected in query.items():
+            if field == "$or":
+                if not any(FakeCollection._matches(document, clause) for clause in expected):
+                    return False
+            elif field == "$expr":
+                normalized = str(document.get("email", "")).strip().lower()
+                if normalized != expected["$eq"][1]:
+                    return False
+            elif isinstance(expected, dict):
+                actual = document.get(field)
+                if "$lte" in expected and not actual <= expected["$lte"]:
+                    return False
+                if "$lt" in expected and not actual < expected["$lt"]:
+                    return False
+                if "$gt" in expected and not actual > expected["$gt"]:
+                    return False
+            elif document.get(field) != expected:
+                return False
+        return True
+
+    async def find_one_and_update(self, query, update, **_kwargs):
+        for document in self.documents:
+            if self._matches(document, query):
+                self._apply(document, update)
+                return deepcopy(document)
+        if _kwargs.get("upsert"):
+            document = {"_id": query["_id"]}
+            self._apply(document, update)
+            self.documents.append(document)
+            return deepcopy(document)
+        return None
+
+    @staticmethod
+    def _apply(document, update):
+        document.update(deepcopy(update.get("$set", {})))
+        for field, value in update.get("$setOnInsert", {}).items():
+            document.setdefault(field, deepcopy(value))
+        for field, value in update.get("$inc", {}).items():
+            document[field] = document.get(field, 0) + value
+
+    async def update_one(self, query, update, **_kwargs):
+        for document in self.documents:
+            if self._matches(document, query):
+                self._apply(document, update)
+                return SimpleNamespace(matched_count=1, modified_count=1)
+        return SimpleNamespace(matched_count=0, modified_count=0)
+
+    async def delete_one(self, query, **_kwargs):
+        from types import SimpleNamespace
+
+        for index, document in enumerate(self.documents):
+            if self._matches(document, query):
+                self.documents.pop(index)
+                return SimpleNamespace(deleted_count=1)
+        return SimpleNamespace(deleted_count=0)
 
     async def insert_one(self, document: dict[str, Any], session=None) -> None:
         for field in ("email", "usn"):
             if field in document and any(existing.get(field) == document[field] for existing in self.documents):
+                raise DuplicateKeyError(f"duplicate {field}")
+        unique_fields = {
+            "registration_challenges": ("email",),
+            "email_outbox": ("event_key",),
+            "account_emails": ("email",),
+        }.get(self.name, ())
+        for field in unique_fields:
+            if any(existing.get(field) == document.get(field) for existing in self.documents):
                 raise DuplicateKeyError(f"duplicate {field}")
         self.documents.append(document)
 
@@ -54,9 +126,8 @@ class FakeCollection:
 class FakeDatabase:
     def __init__(self) -> None:
         self.collections = {
-            "users": FakeCollection(),
-            "admins": FakeCollection(),
-            "account_emails": FakeCollection(),
+            name: FakeCollection(name)
+            for name in ("users", "admins", "account_emails", "registration_challenges", "email_outbox", "rate_limits", "sessions")
         }
         self.client = FakeClient(self)
 
@@ -73,9 +144,6 @@ class FakeMongoSession:
         self.database = database
 
     async def __aenter__(self):
-        self.snapshot = deepcopy({
-            name: collection.documents for name, collection in self.database.collections.items()
-        })
         return self
 
     async def __aexit__(self, exc_type, exc, traceback):
@@ -85,17 +153,22 @@ class FakeMongoSession:
         return False
 
     async def with_transaction(self, callback):
-        try:
-            return await callback(self)
-        except Exception:
-            for name, documents in self.snapshot.items():
-                self.database.collections[name].documents = documents
-            raise
+        async with self.database.client.transaction_lock:
+            self.snapshot = deepcopy({
+                name: collection.documents for name, collection in self.database.collections.items()
+            })
+            try:
+                return await callback(self)
+            except Exception:
+                for name, documents in self.snapshot.items():
+                    self.database.collections[name].documents = documents
+                raise
 
 
 class FakeClient:
     def __init__(self, database: FakeDatabase | None = None) -> None:
         self.database = database
+        self.transaction_lock = asyncio.Lock()
 
     def start_session(self):
         return FakeMongoSession(self.database)
@@ -121,23 +194,47 @@ class UnavailableDatabase:
 @pytest.fixture
 def registration_client(settings: Settings):
     database = FakeDatabase()
-    application = create_app(settings)
 
     async def provide_database() -> FakeDatabase:
         return database
 
+    configured_settings = settings.model_copy(update={
+        "smtp_email": SecretStr("sender@example.com"),
+        "smtp_app_password": SecretStr("test-app-password"),
+        "email_payload_encryption_key": SecretStr(Fernet.generate_key().decode("ascii")),
+    })
+    database.settings = configured_settings
+    application = create_app(configured_settings)
     application.dependency_overrides[get_database] = provide_database
     with TestClient(application) as client:
         yield client, database
+
+
+def queued_otp(database: FakeDatabase) -> str:
+    event = database["email_outbox"].documents[-1]
+    content = content_from_event(database.settings, event)
+    match = re.search(r"registration: (\d{6})", content.text)
+    assert match is not None
+    return match.group(1)
+
+
+def complete_registration(client, database, payload):
+    start = client.post("/api/auth/register", json=payload)
+    assert start.status_code == 202, start.text
+    verification = client.post(
+        "/api/auth/register/verify",
+        json={"challenge_id": start.json()["challenge_id"], "otp": queued_otp(database)},
+    )
+    return verification
 
 
 def test_registration_stores_argon2id_hash_without_request_index_creation(registration_client) -> None:
     client, database = registration_client
     payload = valid_payload()
 
-    response = client.post("/api/auth/register", json=payload)
+    response = complete_registration(client, database, payload)
 
-    assert response.status_code == 201, response.text
+    assert response.status_code == 200, response.text
     assert response.json() == {"status": "registered", "email": payload["email"]}
     assert "password" not in response.json()
     assert "confirm_password" not in response.json()
@@ -160,10 +257,10 @@ def test_registration_normalizes_usn_and_email_and_generates_institutional_addre
     usn = f"01FE{year:02d}BCS001"
     payload = valid_payload(usn=f" {usn} ", email=f" {usn}@KLETECH.AC.IN ")
 
-    response = client.post("/api/auth/register", json=payload)
+    response = complete_registration(client, database, payload)
 
     expected_email = f"{usn.lower()}@kletech.ac.in"
-    assert response.status_code == 201, response.text
+    assert response.status_code == 200, response.text
     assert response.json()["email"] == expected_email
     assert database.users.documents[0]["usn"] == usn.lower()
     assert database.users.documents[0]["email"] == expected_email
@@ -202,16 +299,16 @@ def test_new_registration_does_not_rewrite_existing_gmail_student(registration_c
         json=valid_payload(usn=new_usn, email=f"{new_usn}@kletech.ac.in"),
     )
 
-    assert response.status_code == 201, response.text
+    assert response.status_code == 202, response.text
     assert database.users.documents[0] == existing
     assert database.users.documents[0]["email"].endswith("@gmail.com")
 
 
-def test_registration_returns_conflict_for_duplicate_usn_or_email(registration_client) -> None:
+def test_registration_start_response_does_not_disclose_duplicate_usn_or_email(registration_client) -> None:
     client, database = registration_client
     payload = valid_payload()
 
-    assert client.post("/api/auth/register", json=payload).status_code == 201
+    assert complete_registration(client, database, payload).status_code == 200
     response = client.post(
         "/api/auth/register",
         json=payload
@@ -221,10 +318,10 @@ def test_registration_returns_conflict_for_duplicate_usn_or_email(registration_c
         },
     )
 
-    assert response.status_code == 409
-    assert response.json() == {
-        "detail": "An account with this USN or generated email already exists."
-    }
+    assert response.status_code == 202
+    assert response.json()["status"] == "verification_required"
+    assert response.json()["expires_in_seconds"] == 300
+    assert response.json()["resend_after_seconds"] == 60
     assert len(database.users.documents) == 1
     assert database.users.documents[0]["usn"] == payload["usn"]
     assert database.users.documents[0]["email"] == payload["email"]
@@ -259,6 +356,7 @@ def test_registration_returns_conflict_for_duplicate_usn_or_email(registration_c
         ({"password": "Password1", "confirm_password": "Password2"}, 422),
         ({"password": "        ", "confirm_password": "        "}, 422),
         ({"email": "someone@example.com"}, 422),
+        ({"email": "different@kletech.ac.in"}, 422),
     ],
 )
 def test_registration_rejects_invalid_identity_or_credentials(
@@ -284,7 +382,7 @@ def test_registration_accepts_each_approved_branch(registration_client, branch: 
         branch=branch,
     )
 
-    assert client.post("/api/auth/register", json=payload).status_code == 201
+    assert client.post("/api/auth/register", json=payload).status_code == 202
 
 
 @pytest.mark.parametrize("years_ago", range(4))
@@ -299,7 +397,7 @@ def test_registration_accepts_each_year_in_dynamic_admission_window(
         email=f"01fe{year:02d}bcs001@kletech.ac.in",
     )
 
-    assert client.post("/api/auth/register", json=payload).status_code == 201
+    assert client.post("/api/auth/register", json=payload).status_code == 202
 
 
 def test_registration_validation_error_does_not_echo_password(registration_client) -> None:
@@ -320,7 +418,7 @@ def test_registration_allows_internal_password_spaces(registration_client) -> No
         json=valid_payload(password="Secure Pass", confirm_password="Secure Pass"),
     )
 
-    assert response.status_code == 201
+    assert response.status_code == 202
 
 
 def test_registration_accepts_single_letter_name_with_period(registration_client) -> None:
@@ -331,7 +429,7 @@ def test_registration_accepts_single_letter_name_with_period(registration_client
         json=valid_payload(full_name="A."),
     )
 
-    assert response.status_code == 201
+    assert response.status_code == 202
 
 
 def test_registration_requires_mongodb_configuration(settings: Settings) -> None:
@@ -342,7 +440,12 @@ def test_registration_requires_mongodb_configuration(settings: Settings) -> None
 
 
 def test_registration_reports_database_failure_without_connection_details(settings: Settings) -> None:
-    application = create_app(settings)
+    configured = settings.model_copy(update={
+        "smtp_email": SecretStr("sender@example.com"),
+        "smtp_app_password": SecretStr("test-app-password"),
+        "email_payload_encryption_key": SecretStr(Fernet.generate_key().decode("ascii")),
+    })
+    application = create_app(configured)
 
     async def provide_unavailable_database() -> UnavailableDatabase:
         return UnavailableDatabase()
@@ -352,7 +455,7 @@ def test_registration_reports_database_failure_without_connection_details(settin
         response = client.post("/api/auth/register", json=valid_payload())
 
     assert response.status_code == 503
-    assert response.json() == {"detail": "Registration storage is temporarily unavailable."}
+    assert response.json() == {"detail": "Registration is temporarily unavailable."}
     assert "connection details" not in response.text
 
 
@@ -368,15 +471,15 @@ def test_registration_accepts_each_valid_indian_mobile_prefix(
         json=valid_payload(mobile_number=f"{first_digit}123456789"),
     )
 
-    assert response.status_code == 201
+    assert response.status_code == 202
 
 
 @pytest.mark.parametrize(
     ("password", "confirm_password", "expected_status"),
     [
         ("1234567", "1234567", 422),
-        ("12345678", "12345678", 201),
-        ("a much longer password", "a much longer password", 201),
+        ("12345678", "12345678", 202),
+        ("a much longer password", "a much longer password", 202),
         ("12345678", "12345679", 422),
     ],
 )
@@ -399,8 +502,8 @@ def test_registration_enforces_exact_password_policy(
 @pytest.mark.parametrize(
     ("full_name", "expected_status"),
     [
-        ("A.", 201),
-        ("A" + ("b" * 98) + ".", 201),
+        ("A.", 202),
+        ("A" + ("b" * 98) + ".", 202),
         ("A", 422),
         ("A" * 101, 422),
     ],
@@ -427,4 +530,4 @@ def test_registration_accepts_maximum_student_serial(registration_client) -> Non
         json=valid_payload(usn=usn, email=f"{usn}@kletech.ac.in", branch="BARC"),
     )
 
-    assert response.status_code == 201
+    assert response.status_code == 202
