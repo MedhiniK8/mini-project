@@ -323,7 +323,6 @@ async def create_student_booking(
     finally:
         if lock is not None:
             await service.release(lock)
-    await request.app.state.calendar_updates.publish(booking["court_id"])
     return jsonable_encoder(
         {
             "booking_id": booking["booking_id"],
@@ -418,5 +417,4 @@ async def cancel_student_booking(
         raise HTTPException(status_code=503, detail="Cancellation could not be committed.") from error
     finally:
         await service.release(lock)
-    await request.app.state.calendar_updates.publish(cancelled["court_id"])
     return {"booking_id": cancelled["booking_id"], "status": cancelled["status"]}

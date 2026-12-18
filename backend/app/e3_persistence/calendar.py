@@ -64,6 +64,7 @@ async def court_calendar(
                 "court_id": court_id,
                 "start": {"$lt": window_end},
                 "end": {"$gt": window_start},
+                "status": {"$ne": "cancelled"},
             }
         ).to_list()
         reservations = [

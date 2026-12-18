@@ -5,10 +5,12 @@ from datetime import datetime, time, timezone
 from typing import Any, TypedDict
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
+from bson import ObjectId
 
 from pymongo.asynchronous.database import AsyncDatabase
 
 from app.contracts.booking import TimeInterval
+from app.e3_persistence.outbox import enqueue_calendar_event, new_calendar_event_id
 
 
 class FacilityConfigurationConflict(ValueError):
@@ -488,10 +490,12 @@ async def add_admin_block(
     court_id: str,
     interval: TimeInterval,
     reason: str | None = None,
+    created_by_admin_id: ObjectId | None = None,
 ) -> str:
     if reason is not None and len(reason) > 500:
         raise ValueError("Block reason cannot exceed 500 characters.")
     block_id = str(uuid4())
+    event_id = new_calendar_event_id()
 
     async def transaction_body(session: Any) -> None:
         await _bump_revision(
@@ -516,6 +520,7 @@ async def add_admin_block(
                 "court_id": court_id,
                 "start": {"$lt": interval.end},
                 "end": {"$gt": interval.start},
+                "status": {"$ne": "cancelled"},
             },
             {"_id": 1},
             session=session,
@@ -524,18 +529,69 @@ async def add_admin_block(
             raise FacilityConfigurationConflict(
                 "An administrative block cannot overlap another administrative block."
             )
-        await database["admin_blocks"].insert_one(
-            {
-                "block_id": block_id,
-                "court_id": court_id,
-                "start": interval.start,
-                "end": interval.end,
-                "reason": reason.strip() if reason and reason.strip() else None,
-                "created_at": datetime.now(timezone.utc),
-            },
-            session=session,
-        )
+        block = {
+            "block_id": block_id,
+            "court_id": court_id,
+            "start": interval.start,
+            "end": interval.end,
+            "reason": reason.strip() if reason and reason.strip() else None,
+            "status": "active",
+            "created_at": datetime.now(timezone.utc),
+        }
+        if created_by_admin_id is not None:
+            block["created_by_admin_id"] = created_by_admin_id
+        await database["admin_blocks"].insert_one(block, session=session)
+        await enqueue_calendar_event(database, court_id, event_id, session)
 
     async with database.client.start_session() as session:
         await session.with_transaction(transaction_body)
     return block_id
+
+
+async def cancel_admin_block(
+    database: AsyncDatabase[dict[str, Any]],
+    block_id: str,
+    cancelled_by_admin_id: ObjectId,
+) -> tuple[dict[str, Any], bool]:
+    event_id = new_calendar_event_id()
+
+    async def transaction_body(session: Any) -> tuple[dict[str, Any], bool]:
+        block = await database["admin_blocks"].find_one(
+            {"block_id": block_id},
+            session=session,
+        )
+        if block is None:
+            raise FacilityRecordNotFound("Blockout was not found.")
+        if block.get("status", "active") == "cancelled":
+            return block, False
+        court_id = block["court_id"]
+        await _bump_revision(
+            database,
+            "courts",
+            "court_id",
+            court_id,
+            "configuration_revision",
+            session,
+        )
+        now = datetime.now(timezone.utc)
+        result = await database["admin_blocks"].update_one(
+            {"block_id": block_id, "status": {"$ne": "cancelled"}},
+            {
+                "$set": {
+                    "status": "cancelled",
+                    "cancelled_at": now,
+                    "cancelled_by_admin_id": cancelled_by_admin_id,
+                }
+            },
+            session=session,
+        )
+        if result.matched_count != 1:
+            raise FacilityConfigurationConflict("Blockout changed during cancellation.")
+        block["status"] = "cancelled"
+        block["cancelled_at"] = now
+        block["cancelled_by_admin_id"] = cancelled_by_admin_id
+        await enqueue_calendar_event(database, court_id, event_id, session)
+        return block, True
+
+    async with database.client.start_session() as session:
+        return await session.with_transaction(transaction_body)

@@ -50,15 +50,18 @@ class FacilityCollection:
     ) -> dict[str, Any] | None:
         start_before = query.get("start", {}).get("$lt")
         end_after = query.get("end", {}).get("$gt")
+        status_filter = query.get("status")
         for document in self.documents:
+            status_matches = (
+                document.get("status", "active") != status_filter["$ne"]
+                if isinstance(status_filter, dict) and "$ne" in status_filter
+                else status_filter is None or document.get("status") == status_filter
+            )
             if (
                 document.get("court_id") == query.get("court_id")
                 and (start_before is None or document["start"] < start_before)
                 and (end_after is None or document["end"] > end_after)
-                and (
-                    "status" not in query
-                    or document.get("status") == query["status"]
-                )
+                and status_matches
             ):
                 return document
         return None
@@ -79,6 +82,7 @@ class FacilityDatabase:
             "courts": FacilityCollection(),
             "bookings": FacilityCollection(bookings),
             "admin_blocks": FacilityCollection(blocks),
+            "calendar_outbox": FacilityCollection(),
         }
 
     def __getitem__(self, name: str) -> FacilityCollection:
@@ -106,6 +110,28 @@ async def test_admin_blocks_reject_overlap_but_allow_adjacent_intervals() -> Non
         TimeInterval(start=start + timedelta(hours=1), end=start + timedelta(hours=2)),
     )
     assert adjacent_id
+    assert len(database["admin_blocks"].inserted) == 1
+
+
+@pytest.mark.asyncio
+async def test_cancelled_admin_block_does_not_prevent_a_new_block() -> None:
+    court_id = str(uuid4())
+    start = datetime(2030, 1, 1, 8, tzinfo=timezone.utc)
+    cancelled = {
+        "court_id": court_id,
+        "start": start,
+        "end": start + timedelta(hours=1),
+        "status": "cancelled",
+    }
+    database = FacilityDatabase(blocks=[cancelled])
+
+    block_id = await add_admin_block(
+        database,
+        court_id,
+        TimeInterval(start=start + timedelta(minutes=30), end=start + timedelta(hours=2)),
+    )
+
+    assert block_id
     assert len(database["admin_blocks"].inserted) == 1
 
 
