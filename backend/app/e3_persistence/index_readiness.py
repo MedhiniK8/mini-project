@@ -161,6 +161,22 @@ REQUIRED_INDEXES = (
         "ix_calendar_outbox_status_lease",
         (("status", ASCENDING), ("lease_until", ASCENDING)),
     ),
+    IndexSpec(
+        "email_outbox",
+        "uq_email_outbox_event_key",
+        (("event_key", ASCENDING),),
+        unique=True,
+    ),
+    IndexSpec(
+        "email_outbox",
+        "ix_email_outbox_status_available",
+        (("status", ASCENDING), ("available_at", ASCENDING), ("created_at", ASCENDING)),
+    ),
+    IndexSpec(
+        "email_outbox",
+        "ix_email_outbox_status_lease",
+        (("status", ASCENDING), ("lease_until", ASCENDING)),
+    ),
 )
 
 

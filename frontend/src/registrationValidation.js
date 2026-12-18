@@ -18,7 +18,7 @@ const USN_PATTERN = new RegExp(
 );
 
 export function normalizeUsn(usn) {
-  return usn.toLowerCase();
+  return usn.trim().toLowerCase();
 }
 
 export function getUsnDetails(usn, currentYear = new Date().getFullYear()) {
@@ -92,6 +92,6 @@ export function validateRegistration(values, currentYear = new Date().getFullYea
   return {
     errors,
     normalizedUsn: details?.normalized ?? normalizeUsn(usn),
-    email: details ? `${details.normalized}@gmail.com` : "",
+    email: details ? `${details.normalized}@kletech.ac.in` : "",
   };
 }

@@ -20,7 +20,7 @@ def valid_payload(**overrides: str) -> dict[str, str]:
     payload = {
         "full_name": "Asha Reddy",
         "usn": f"01fe{year:02d}bcs001",
-        "email": f"01fe{year:02d}bcs001@gmail.com",
+        "email": f"01fe{year:02d}bcs001@kletech.ac.in",
         "branch": "BCS",
         "mobile_number": "9876543210",
         "password": "SecurePass123",
@@ -152,6 +152,61 @@ def test_registration_stores_argon2id_hash_without_request_index_creation(regist
     assert database.users.indexes == []
 
 
+def test_registration_normalizes_usn_and_email_and_generates_institutional_address(
+    registration_client,
+) -> None:
+    client, database = registration_client
+    year = date.today().year % 100
+    usn = f"01FE{year:02d}BCS001"
+    payload = valid_payload(usn=f" {usn} ", email=f" {usn}@KLETECH.AC.IN ")
+
+    response = client.post("/api/auth/register", json=payload)
+
+    expected_email = f"{usn.lower()}@kletech.ac.in"
+    assert response.status_code == 201, response.text
+    assert response.json()["email"] == expected_email
+    assert database.users.documents[0]["usn"] == usn.lower()
+    assert database.users.documents[0]["email"] == expected_email
+    assert database["account_emails"].documents[0]["email"] == expected_email
+
+
+def test_registration_rejects_legacy_gmail_domain(registration_client) -> None:
+    client, database = registration_client
+    payload = valid_payload()
+    payload["email"] = f"{payload['usn']}@gmail.com"
+
+    response = client.post("/api/auth/register", json=payload)
+
+    assert response.status_code == 422
+    assert "@kletech.ac.in" in response.text
+    assert database.users.documents == []
+    assert database["account_emails"].documents == []
+
+
+def test_new_registration_does_not_rewrite_existing_gmail_student(registration_client) -> None:
+    client, database = registration_client
+    year = date.today().year % 100
+    existing = {
+        "full_name": "Existing Student",
+        "usn": f"01fe{year:02d}bcs001",
+        "email": f"01fe{year:02d}bcs001@gmail.com",
+        "branch": "BCS",
+        "mobile_number": "9876543210",
+        "password_hash": "existing-hash",
+    }
+    database.users.documents.append(deepcopy(existing))
+    new_usn = f"01fe{year:02d}bcs002"
+
+    response = client.post(
+        "/api/auth/register",
+        json=valid_payload(usn=new_usn, email=f"{new_usn}@kletech.ac.in"),
+    )
+
+    assert response.status_code == 201, response.text
+    assert database.users.documents[0] == existing
+    assert database.users.documents[0]["email"].endswith("@gmail.com")
+
+
 def test_registration_returns_conflict_for_duplicate_usn_or_email(registration_client) -> None:
     client, database = registration_client
     payload = valid_payload()
@@ -190,7 +245,6 @@ def test_registration_returns_conflict_for_duplicate_usn_or_email(registration_c
         ({"usn": f"01fe{date.today().year % 100:02d}zzz001"}, 422),
         ({"usn": f"01fe{date.today().year % 100:02d}bcs000"}, 422),
         ({"usn": f"01fe{date.today().year % 100:02d}bcs1000"}, 422),
-        ({"usn": f" {valid_payload()['usn']}"}, 422),
         ({"branch": " BCS"}, 422),
         ({"branch": "BEC"}, 422),
         ({"mobile_number": "1234567890"}, 422),
@@ -205,7 +259,6 @@ def test_registration_returns_conflict_for_duplicate_usn_or_email(registration_c
         ({"password": "Password1", "confirm_password": "Password2"}, 422),
         ({"password": "        ", "confirm_password": "        "}, 422),
         ({"email": "someone@example.com"}, 422),
-        ({"email": f" {valid_payload()['email']}"}, 422),
     ],
 )
 def test_registration_rejects_invalid_identity_or_credentials(
@@ -227,7 +280,7 @@ def test_registration_accepts_each_approved_branch(registration_client, branch: 
     year = date.today().year % 100
     payload = valid_payload(
         usn=f"01fe{year:02d}{branch.lower()}001",
-        email=f"01fe{year:02d}{branch.lower()}001@gmail.com",
+        email=f"01fe{year:02d}{branch.lower()}001@kletech.ac.in",
         branch=branch,
     )
 
@@ -243,7 +296,7 @@ def test_registration_accepts_each_year_in_dynamic_admission_window(
     year = (date.today().year - years_ago) % 100
     payload = valid_payload(
         usn=f"01fe{year:02d}bcs001",
-        email=f"01fe{year:02d}bcs001@gmail.com",
+        email=f"01fe{year:02d}bcs001@kletech.ac.in",
     )
 
     assert client.post("/api/auth/register", json=payload).status_code == 201
@@ -371,7 +424,7 @@ def test_registration_accepts_maximum_student_serial(registration_client) -> Non
 
     response = client.post(
         "/api/auth/register",
-        json=valid_payload(usn=usn, email=f"{usn}@gmail.com", branch="BARC"),
+        json=valid_payload(usn=usn, email=f"{usn}@kletech.ac.in", branch="BARC"),
     )
 
     assert response.status_code == 201

@@ -54,7 +54,15 @@ describe("registration validation", () => {
     const result = validateRegistration({ ...validValues, usn: "01FE24BCS212" }, 2026);
 
     expect(result.normalizedUsn).toBe("01fe24bcs212");
-    expect(result.email).toBe("01fe24bcs212@gmail.com");
+    expect(result.email).toBe("01fe24bcs212@kletech.ac.in");
+    expect(result.errors).toEqual({});
+  });
+
+  it("trims USN whitespace before generating the institutional email", () => {
+    const result = validateRegistration({ ...validValues, usn: " 01FE24BCS212 " }, 2026);
+
+    expect(result.normalizedUsn).toBe("01fe24bcs212");
+    expect(result.email).toBe("01fe24bcs212@kletech.ac.in");
     expect(result.errors).toEqual({});
   });
 

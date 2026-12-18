@@ -17,11 +17,11 @@ describe("registration form", () => {
     renderRegisterPage();
     fireEvent.change(screen.getByLabelText("USN"), { target: { value: "01FE24BARC123" } });
 
-    expect(screen.getByLabelText("Generated email address")).toHaveValue("01fe24barc123@gmail.com");
+    expect(screen.getByLabelText("Generated email address")).toHaveValue("01fe24barc123@kletech.ac.in");
     expect(screen.getByLabelText("Generated email address")).toHaveAttribute("readonly");
     expect(screen.getByLabelText("Branch").querySelectorAll("option")).toHaveLength(12);
     fireEvent.change(screen.getByLabelText("USN"), { target: { value: "01FE24BCI005" } });
-    expect(screen.getByLabelText("Generated email address")).toHaveValue("01fe24bci005@gmail.com");
+    expect(screen.getByLabelText("Generated email address")).toHaveValue("01fe24bci005@kletech.ac.in");
   });
 
   it("does not submit invalid values and shows specific password feedback", () => {
@@ -40,7 +40,7 @@ describe("registration form", () => {
     const fetch = vi.fn().mockResolvedValue({
       ok: true,
       status: 201,
-      json: async () => ({ id: "student-1", email: "01fe24bcs212@gmail.com" }),
+      json: async () => ({ id: "student-1", email: "01fe24bcs212@kletech.ac.in" }),
     });
     vi.stubGlobal("fetch", fetch);
     renderRegisterPage();
@@ -59,7 +59,7 @@ describe("registration form", () => {
     expect(request).toMatchObject({
       full_name: "Mira O'Neil",
       usn: "01fe24bcs212",
-      email: "01fe24bcs212@gmail.com",
+      email: "01fe24bcs212@kletech.ac.in",
       branch: "BCS",
       mobile_number: "9876543210",
       password: "long pass",

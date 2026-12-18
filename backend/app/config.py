@@ -25,6 +25,61 @@ class Settings(BaseSettings):
     session_lifetime_seconds: int = 28800
     session_cookie_secure: bool = False
     session_cookie_name: str = "sports_booking_session"
+    smtp_email: SecretStr | None = None
+    smtp_app_password: SecretStr | None = None
+    smtp_server: str = "smtp.gmail.com"
+    smtp_port: int = 587
+    smtp_timeout_seconds: float = 15.0
+    email_payload_encryption_key: SecretStr | None = None
+    email_payload_encryption_key_id: str = "primary"
+
+    @property
+    def smtp_configured(self) -> bool:
+        return bool(
+            self.smtp_email
+            and self.smtp_email.get_secret_value().strip()
+            and self.smtp_app_password
+            and self.smtp_app_password.get_secret_value().strip()
+        )
+
+    @field_validator(
+        "smtp_email", "smtp_app_password", "email_payload_encryption_key", mode="before"
+    )
+    @classmethod
+    def empty_email_secret_is_unconfigured(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @field_validator("smtp_port")
+    @classmethod
+    def smtp_port_must_be_valid(cls, value: int) -> int:
+        if not 1 <= value <= 65535:
+            raise ValueError("SMTP port must be between 1 and 65535")
+        return value
+
+    @field_validator("smtp_timeout_seconds")
+    @classmethod
+    def smtp_timeout_must_be_positive(cls, value: float) -> float:
+        if value <= 0:
+            raise ValueError("SMTP timeout must be positive")
+        return value
+
+    @field_validator("smtp_server")
+    @classmethod
+    def smtp_server_must_not_be_blank(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("SMTP server must not be blank")
+        return value
+
+    @field_validator("email_payload_encryption_key_id")
+    @classmethod
+    def email_payload_key_id_must_not_be_blank(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Email payload encryption key ID must not be blank")
+        return value
 
     @field_validator("session_lifetime_seconds")
     @classmethod

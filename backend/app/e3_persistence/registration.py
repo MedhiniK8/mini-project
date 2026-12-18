@@ -5,14 +5,14 @@ from typing import Any
 from bson import ObjectId
 from pymongo.asynchronous.database import AsyncDatabase
 
-from app.contracts.registration import RegistrationRequest
+from app.contracts.registration import RegistrationRequest, STUDENT_EMAIL_DOMAIN
 from app.e3_persistence.passwords import hash_password
 from pymongo.errors import DuplicateKeyError
 
 
 def generated_student_email(usn: str) -> str:
     """Derive the only valid student email from the USN."""
-    return f"{usn.lower()}@gmail.com"
+    return f"{usn.strip().lower()}@{STUDENT_EMAIL_DOMAIN}"
 
 
 async def create_student(

@@ -11,6 +11,7 @@ _APPROVED_BRANCHES = frozenset(
     {"BCS", "BCI", "BEC", "BEE", "BME", "BCV", "BAR", "BCA", "BBA", "BARC", "BBT"}
 )
 _BRANCH_PATTERN = "|".join(sorted(_APPROVED_BRANCHES, key=len, reverse=True))
+STUDENT_EMAIL_DOMAIN = "kletech.ac.in"
 _USN_PATTERN = re.compile(
     rf"01fe(?P<year>[0-9]{{2}})(?P<branch>{_BRANCH_PATTERN})(?P<serial>[0-9]{{3}})",
     re.IGNORECASE,
@@ -59,7 +60,7 @@ class RegistrationRequest(BaseModel):
     @field_validator("usn", mode="before")
     @classmethod
     def normalize_usn(cls, value: object) -> object:
-        return value.lower() if isinstance(value, str) else value
+        return value.strip().lower() if isinstance(value, str) else value
 
     @field_validator("branch", mode="before")
     @classmethod
@@ -69,7 +70,14 @@ class RegistrationRequest(BaseModel):
     @field_validator("email", mode="before")
     @classmethod
     def normalize_email(cls, value: object) -> object:
-        return value.lower() if isinstance(value, str) else value
+        return value.strip().lower() if isinstance(value, str) else value
+
+    @field_validator("email")
+    @classmethod
+    def require_institutional_email(cls, value: str) -> str:
+        if not value.endswith(f"@{STUDENT_EMAIL_DOMAIN}"):
+            raise ValueError(f"Student email must use the @{STUDENT_EMAIL_DOMAIN} domain")
+        return value
 
     @field_validator("mobile_number", mode="before")
     @classmethod

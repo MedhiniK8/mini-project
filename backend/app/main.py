@@ -19,6 +19,7 @@ from app.e1_concurrency import InMemoryConcurrencyService
 from app.e3_persistence.index_readiness import initialize_database_indexes
 from app.e3_persistence.mongo import MongoConnectionManager
 from app.e3_persistence.outbox import deliver_calendar_events
+from app.e4_communication.email_worker import email_outbox_loop
 from app.e4_communication.admin_facility_routes import router as facility_admin_router
 from app.e4_communication.admin_routes import router as admin_router
 from app.e4_communication.admin_module_routes import router as admin_module_router
@@ -48,6 +49,7 @@ def create_app(
         app.state.concurrency = concurrency
         app.state.calendar_updates = calendar_updates
         outbox_task: asyncio.Task[None] | None = None
+        email_task: asyncio.Task[None] | None = None
         try:
             await manager.start()
             if manager.database is not None:
@@ -56,12 +58,21 @@ def create_app(
                 outbox_task = asyncio.create_task(
                     _calendar_outbox_loop(manager.database, calendar_updates)
                 )
+                email_task = asyncio.create_task(
+                    email_outbox_loop(manager.database, configured_settings)
+                )
             yield
         finally:
             if outbox_task is not None:
                 outbox_task.cancel()
                 try:
                     await outbox_task
+                except asyncio.CancelledError:
+                    pass
+            if email_task is not None:
+                email_task.cancel()
+                try:
+                    await email_task
                 except asyncio.CancelledError:
                     pass
             manager.mark_indexes_ready(False)
