@@ -12,6 +12,10 @@ from starlette.websockets import WebSocketDisconnect
 _LOGGER = logging.getLogger(__name__)
 
 
+class CalendarPublishError(RuntimeError):
+    """Raised when a calendar update could not be sent to a subscriber."""
+
+
 class CalendarBroadcaster:
     def __init__(self) -> None:
         self._clients: dict[str, set[WebSocket]] = defaultdict(set)
@@ -31,20 +35,27 @@ class CalendarBroadcaster:
             if not clients:
                 self._clients.pop(str(court_id), None)
 
-    async def publish(self, court_id: str) -> None:
+    async def publish(self, court_id: str, event_id: str | None = None) -> None:
         async with self._mutex:
             clients = tuple(self._clients.get(court_id, ()))
         stale: list[WebSocket] = []
+        failures = 0
         for websocket in clients:
             try:
-                await websocket.send_json({"type": "calendar.changed", "court_id": court_id})
+                message = {"type": "calendar.changed", "court_id": court_id}
+                if event_id is not None:
+                    message["event_id"] = event_id
+                await websocket.send_json(message)
             except (WebSocketDisconnect, RuntimeError, OSError):
                 stale.append(websocket)
+                failures += 1
         for websocket in stale:
             async with self._mutex:
                 self._clients.get(court_id, set()).discard(websocket)
         if stale:
             _LOGGER.info("Removed %d disconnected calendar subscribers", len(stale))
+        if failures:
+            raise CalendarPublishError("One or more calendar subscribers could not be notified.")
 
 
 async def calendar_websocket(websocket: WebSocket, court_id: UUID) -> None:
