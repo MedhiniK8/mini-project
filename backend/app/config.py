@@ -1,6 +1,7 @@
 """Environment-backed application settings."""
 
 from pathlib import Path
+import re
 from urllib.parse import urlsplit
 
 from pydantic import SecretStr, field_validator
@@ -139,6 +140,13 @@ class Settings(BaseSettings):
 
         if parsed is not None:
             local_host = parsed.hostname in {"localhost", "127.0.0.1"}
+            vercel_host = parsed.hostname is not None and parsed.hostname.endswith(
+                ".vercel.app"
+            )
+            valid_vercel_labels = vercel_host and all(
+                re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+                for label in parsed.hostname.split(".")
+            )
             is_local_origin = (
                 parsed.scheme == "http"
                 and local_host
@@ -150,6 +158,11 @@ class Settings(BaseSettings):
                 and parsed.hostname == "mini-project-tan-nine.vercel.app"
                 and port in {None, 443}
             )
+            is_vercel_preview_origin = (
+                parsed.scheme == "https"
+                and valid_vercel_labels
+                and port in {None, 443}
+            )
             has_no_credentials = (
                 parsed.username is None
                 and parsed.password is None
@@ -158,7 +171,7 @@ class Settings(BaseSettings):
             has_no_query_or_fragment = "?" not in origin and "#" not in origin
             is_origin_only = parsed.path in {"", "/"}
             is_valid_origin = (
-                (is_local_origin or is_production_origin)
+                (is_local_origin or is_production_origin or is_vercel_preview_origin)
                 and has_no_credentials
                 and has_no_query_or_fragment
                 and is_origin_only
@@ -168,6 +181,12 @@ class Settings(BaseSettings):
 
         if not is_valid_origin:
             raise ValueError(
-                "Frontend origin must be a local development origin or the configured production origin"
+                "Frontend origin must be local, the configured production origin, or an explicit HTTPS Vercel origin"
             )
-        return origin.rstrip("/")
+        # Canonicalize to the serialized browser Origin: lowercase host/scheme,
+        # omit a default port, and remove a permitted trailing slash.
+        normalized = f"{parsed.scheme.lower()}://{parsed.hostname.lower()}"
+        default_port = 443 if parsed.scheme == "https" else 80
+        if port is not None and port != default_port:
+            normalized += f":{port}"
+        return normalized

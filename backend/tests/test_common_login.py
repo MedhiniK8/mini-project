@@ -220,17 +220,23 @@ def test_common_login_authenticates_students_and_both_existing_admins(
         ("first.admin@example.com", "FirstAdmin123", "/api/admin/me", "/api/admin/logout"),
     ],
 )
+@pytest.mark.parametrize(
+    "frontend_origin",
+    [
+        "https://mini-project-tan-nine.vercel.app",
+        "https://mini-project-hfwhtpnt1-medhinik8s-projects.vercel.app",
+    ],
+)
 def test_cross_site_cookie_login_restore_logout_and_cors(
     email: str,
     password: str,
     identity_path: str,
     logout_path: str,
+    frontend_origin: str,
 ) -> None:
-    frontend_origin = "https://mini-project-tan-nine.vercel.app"
     settings = Settings(
         _env_file=None,
         frontend_origin=frontend_origin,
-        session_cookie_secure=True,
     )
     application = create_app(settings)
     database = FakeDatabase()
@@ -279,6 +285,34 @@ def test_cross_site_cookie_login_restore_logout_and_cors(
         assert "secure" in deleted_cookie
         assert client.get(identity_path).status_code == 401
         assert database["sessions"].documents == []
+
+
+@pytest.mark.parametrize(
+    "frontend_origin",
+    [
+        "https://mini-project-tan-nine.vercel.app",
+        "https://mini-project-hfwhtpnt1-medhinik8s-projects.vercel.app",
+    ],
+)
+def test_vercel_origins_receive_exact_cors_allowlist_with_credentials(
+    frontend_origin: str,
+) -> None:
+    settings = Settings(_env_file=None, frontend_origin=frontend_origin)
+    application = create_app(settings)
+
+    with TestClient(application) as client:
+        response = client.options(
+            "/api/auth/common-login",
+            headers={
+                "Origin": frontend_origin,
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "content-type",
+            },
+        )
+
+    assert response.status_code == 200
+    assert response.headers["access-control-allow-origin"] == frontend_origin
+    assert response.headers["access-control-allow-credentials"] == "true"
 
 
 def test_common_login_rejects_invalid_credentials_without_creating_a_session(

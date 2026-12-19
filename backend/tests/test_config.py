@@ -19,7 +19,15 @@ from app.config import Settings
         ),
         (
             "https://mini-project-tan-nine.vercel.app:443/",
-            "https://mini-project-tan-nine.vercel.app:443",
+            "https://mini-project-tan-nine.vercel.app",
+        ),
+        (
+            "https://mini-project-hfwhtpnt1-medhinik8s-projects.vercel.app/",
+            "https://mini-project-hfwhtpnt1-medhinik8s-projects.vercel.app",
+        ),
+        (
+            "HTTPS://MINI-PROJECT-HFWHTPNT1-MEDHINIK8S-PROJECTS.VERCEL.APP/",
+            "https://mini-project-hfwhtpnt1-medhinik8s-projects.vercel.app",
         ),
     ],
 )
@@ -36,7 +44,10 @@ def test_frontend_origin_accepts_configured_hosts_and_normalizes(
         "http://example.com",
         "https://example.com",
         "https://mini-project-tan-nine.vercel.app:444",
-        "https://preview-mini-project-tan-nine.vercel.app",
+        "https://preview.example.com",
+        "https://mini-project.vercel.app.evil.example",
+        "https://bad..vercel.app",
+        "https://mini-project-preview.vercel.app:444",
         "http://localhost",
         "http://localhost:0",
         "http://localhost:65536",
@@ -99,5 +110,20 @@ def test_production_frontend_origin_forces_secure_cross_site_cookie_policy() -> 
         session_cookie_secure=False,
     )
 
+    assert settings.session_cookie_is_secure is True
+    assert settings.session_cookie_samesite == "none"
+
+
+def test_vercel_preview_origin_uses_secure_cross_site_cookie_policy() -> None:
+    settings = Settings(
+        _env_file=None,
+        frontend_origin=(
+            "https://mini-project-hfwhtpnt1-medhinik8s-projects.vercel.app/"
+        ),
+    )
+
+    assert settings.frontend_origin == (
+        "https://mini-project-hfwhtpnt1-medhinik8s-projects.vercel.app"
+    )
     assert settings.session_cookie_is_secure is True
     assert settings.session_cookie_samesite == "none"
