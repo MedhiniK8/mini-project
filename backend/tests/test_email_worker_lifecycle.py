@@ -22,7 +22,7 @@ class FakeMongoManager:
         self.closed = True
 
 
-def test_email_worker_starts_and_stops_with_app_lifespan_without_smtp(
+def test_email_worker_starts_and_stops_with_app_lifespan_without_provider(
     monkeypatch,
 ) -> None:
     database = object()

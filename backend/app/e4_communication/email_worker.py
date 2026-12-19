@@ -4,6 +4,7 @@ import asyncio
 import logging
 from typing import Any
 
+import httpx
 from pymongo.asynchronous.database import AsyncDatabase
 from pymongo.errors import PyMongoError
 
@@ -30,10 +31,11 @@ async def deliver_email_batch(
     settings: Settings,
     *,
     limit: int = _BATCH_SIZE,
+    client: httpx.AsyncClient | None = None,
 ) -> int:
-    """Claim and process a bounded batch; return the number accepted by SMTP."""
+    """Claim and process a bounded batch; return the number accepted by Brevo."""
     await fail_exhausted_email_leases(database)
-    if not settings.smtp_configured:
+    if not settings.brevo_configured:
         return 0
 
     accepted_count = 0
@@ -52,7 +54,12 @@ async def deliver_email_batch(
         except EmailPayloadError:
             result = DeliveryResult(False, "email_payload_invalid", False)
         else:
-            result = await deliver_email(settings, event["recipient"], content)
+            if client is None:
+                result = await deliver_email(settings, event["recipient"], content)
+            else:
+                result = await deliver_email(
+                    settings, event["recipient"], content, client=client
+                )
 
         if result.accepted:
             if await finish_email_delivery(database, event):
@@ -63,6 +70,7 @@ async def deliver_email_batch(
                 event,
                 result.error_category or "email_delivery_failed",
                 retryable=result.retryable,
+                retry_after_seconds=result.retry_after_seconds,
             )
             if state == "lease_lost":
                 _LOGGER.info("Email event completion skipped: lease_lost")
@@ -72,19 +80,19 @@ async def deliver_email_batch(
 async def email_outbox_loop(
     database: AsyncDatabase[dict[str, Any]], settings: Settings
 ) -> None:
-    """Run until cancelled; a cancelled SMTP thread may finish after its lease expires.
+    """Run until cancelled, reusing one asynchronous Brevo HTTP client.
 
-    Lease-token checks prevent that stale worker from changing the event state. SMTP is
-    at-least-once: if the provider accepted a message during shutdown, lease recovery
-    may cause another worker to send it again.
+    Lease-token checks fence stale workers. Delivery is at-least-once: if Brevo accepted
+    a message but the response was lost, lease recovery may cause a duplicate send.
     """
-    if not settings.smtp_configured:
-        _LOGGER.info("Email worker idle: smtp_not_configured")
-    while True:
-        try:
-            await deliver_email_batch(database, settings)
-        except PyMongoError:
-            _LOGGER.warning("Email worker paused after database operation failure")
-        except Exception:
-            _LOGGER.warning("Email worker recovered from an internal processing failure")
-        await asyncio.sleep(_POLL_SECONDS)
+    if not settings.brevo_configured:
+        _LOGGER.info("Email worker idle: email_provider_not_configured")
+    async with httpx.AsyncClient(timeout=settings.brevo_timeout_seconds) as client:
+        while True:
+            try:
+                await deliver_email_batch(database, settings, client=client)
+            except PyMongoError:
+                _LOGGER.warning("Email worker paused after database operation failure")
+            except Exception:
+                _LOGGER.warning("Email worker recovered from an internal processing failure")
+            await asyncio.sleep(_POLL_SECONDS)

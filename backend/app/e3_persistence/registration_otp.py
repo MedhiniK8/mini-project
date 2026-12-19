@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import hmac
+import logging
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
@@ -25,6 +26,7 @@ from app.e4_communication.email_templates import registration_otp_email
 OTP_TTL_SECONDS = 300
 OTP_RESEND_COOLDOWN_SECONDS = 60
 OTP_MAX_ATTEMPTS = 5
+_LOGGER = logging.getLogger(__name__)
 
 
 class RegistrationChallengeConflict(Exception):
@@ -64,10 +66,16 @@ async def registration_challenge_email(
 def _otp_digest(settings: Settings, purpose: str, email: str, challenge_id: ObjectId, otp: str) -> str:
     secret = settings.email_payload_encryption_key
     if secret is None or not secret.get_secret_value().strip():
+        _LOGGER.warning(
+            "Registration challenge unavailable: category=otp_digest_key_missing"
+        )
         raise RegistrationEmailUnavailable
     try:
         encryption_key = base64.urlsafe_b64decode(secret.get_secret_value().encode("ascii"))
     except (ValueError, UnicodeEncodeError) as error:
+        _LOGGER.warning(
+            "Registration challenge unavailable: category=otp_digest_key_invalid"
+        )
         raise RegistrationEmailUnavailable from error
     digest_key = hmac.new(
         encryption_key, b"courtside-registration-otp-hmac-v1", hashlib.sha256
@@ -148,7 +156,10 @@ async def start_registration_challenge(
     pending_registration: dict[str, Any],
 ) -> str:
     """Persist a pending registration and encrypted OTP email in one transaction."""
-    if not settings.smtp_configured:
+    if not settings.brevo_configured:
+        _LOGGER.warning(
+            "Registration challenge unavailable: category=brevo_configuration_incomplete"
+        )
         raise RegistrationEmailUnavailable
     now = datetime.now(timezone.utc)
     challenge_id = ObjectId()
@@ -199,7 +210,10 @@ async def resend_registration_challenge(
     purpose: Literal["student_registration", "admin_registration"],
     challenge_id: str,
 ) -> None:
-    if not settings.smtp_configured:
+    if not settings.brevo_configured:
+        _LOGGER.warning(
+            "Registration resend unavailable: category=brevo_configuration_incomplete"
+        )
         raise RegistrationEmailUnavailable
     try:
         object_id = ObjectId(challenge_id)

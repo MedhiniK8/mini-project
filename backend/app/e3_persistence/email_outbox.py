@@ -1,6 +1,7 @@
 """Durable, deduplicated email event storage and worker leases."""
 
 import json
+import logging
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -20,6 +21,7 @@ MAX_EMAIL_RETRY_SECONDS = 300
 EMAIL_KEY_DEFER_SECONDS = 60
 DEFAULT_EMAIL_KEY_ID = "primary"
 PLAINTEXT_EMAIL_CATEGORIES = frozenset({"infrastructure_test"})
+_LOGGER = logging.getLogger(__name__)
 
 
 class EmailPayloadError(Exception):
@@ -47,10 +49,16 @@ async def ensure_email_outbox_indexes(database: AsyncDatabase[dict[str, Any]]) -
 def _fernet(settings: Settings) -> Fernet:
     key = settings.email_payload_encryption_key
     if key is None or not key.get_secret_value().strip():
+        _LOGGER.warning(
+            "Email payload encryption unavailable: category=payload_encryption_key_missing"
+        )
         raise EmailPayloadEncryptionUnavailable
     try:
         return Fernet(key.get_secret_value().encode("ascii"))
     except (ValueError, UnicodeEncodeError) as error:
+        _LOGGER.warning(
+            "Email payload encryption unavailable: category=payload_encryption_key_invalid"
+        )
         raise EmailPayloadEncryptionUnavailable from error
 
 
@@ -180,6 +188,7 @@ async def fail_email_delivery(
     error_category: str,
     *,
     retryable: bool,
+    retry_after_seconds: int | None = None,
     now: datetime | None = None,
 ) -> str:
     now = now or datetime.now(timezone.utc)
@@ -194,8 +203,11 @@ async def fail_email_delivery(
     if terminal:
         updates["$set"]["failed_at"] = now
     else:
+        delay = retry_delay_seconds(event["attempts"])
+        if retry_after_seconds is not None:
+            delay = max(1, min(int(retry_after_seconds), MAX_EMAIL_RETRY_SECONDS))
         updates["$set"]["available_at"] = now + timedelta(
-            seconds=retry_delay_seconds(event["attempts"])
+            seconds=delay
         )
     result = await database["email_outbox"].update_one(
         {

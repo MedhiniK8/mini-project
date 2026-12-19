@@ -1,13 +1,15 @@
 """Registration OTP workflow and security tests using the transactional fake DB."""
 
 import asyncio
+import json
 import re
 from datetime import datetime, timedelta, timezone
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
-from pymongo.errors import OperationFailure
+from pymongo.errors import ConnectionFailure, OperationFailure
 
 from app.config import Settings
 from app.e3_persistence.email_outbox import content_from_event
@@ -17,6 +19,7 @@ from app.e3_persistence.registration_otp import (
     RegistrationChallengeUnavailable,
     verify_registration_challenge,
 )
+from app.e4_communication.email_worker import deliver_email_batch
 from app.main import create_app
 from test_registration import FakeDatabase, valid_payload
 
@@ -27,8 +30,9 @@ def _settings() -> Settings:
     return Settings(
         _env_file=None,
         frontend_origin="http://localhost:5173",
-        smtp_email="sender@example.com",
-        smtp_app_password="test-app-password",
+        brevo_sender_email="sender@example.com",
+        brevo_api_key="test-api-key",
+        brevo_sender_name="CourtSide",
         email_payload_encryption_key=Fernet.generate_key().decode("ascii"),
         admin_registration_secret=SecretStr("registration-secret"),
     )
@@ -60,6 +64,144 @@ def _admin_payload(email="admin@example.com", secret="registration-secret"):
         "confirm_password": "SecureAdmin123",
         "registration_secret": secret,
     }
+
+
+@pytest.mark.parametrize(
+    ("missing_setting", "expected_log_category"),
+    [
+        ("brevo_api_key", "brevo_configuration_incomplete"),
+        ("brevo_sender_email", "brevo_configuration_incomplete"),
+        ("brevo_sender_name", "brevo_configuration_incomplete"),
+    ],
+)
+def test_student_registration_returns_503_without_complete_brevo_configuration(
+    missing_setting, expected_log_category, caplog
+):
+    database = FakeDatabase()
+    settings = _settings().model_copy(update={missing_setting: None})
+
+    with _client(database, settings) as client:
+        response = client.post("/api/auth/register", json=valid_payload())
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "detail": "Registration email service is unavailable."
+    }
+    assert f"category={expected_log_category}" in caplog.text
+    assert database["registration_challenges"].documents == []
+    assert database["email_outbox"].documents == []
+
+
+@pytest.mark.parametrize(
+    ("encryption_key", "expected_log_category"),
+    [
+        (None, "otp_digest_key_missing"),
+        ("not-a-valid-fernet-key", "otp_digest_key_invalid"),
+        ("YWJj", "payload_encryption_key_invalid"),
+    ],
+)
+def test_student_registration_returns_503_without_usable_email_encryption_key(
+    encryption_key, expected_log_category, caplog
+):
+    database = FakeDatabase()
+    settings = _settings().model_copy(
+        update={
+            "email_payload_encryption_key": (
+                SecretStr(encryption_key) if encryption_key is not None else None
+            )
+        }
+    )
+
+    with _client(database, settings) as client:
+        response = client.post("/api/auth/register", json=valid_payload())
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "detail": "Registration email service is unavailable."
+    }
+    assert f"category={expected_log_category}" in caplog.text
+    assert database["registration_challenges"].documents == []
+    assert database["email_outbox"].documents == []
+
+
+def test_student_registration_logs_rate_limit_database_failure_without_details(
+    monkeypatch, caplog
+):
+    database = FakeDatabase()
+    settings = _settings()
+
+    async def fail_rate_limit(*_args, **_kwargs):
+        raise ConnectionFailure("private database connection details")
+
+    monkeypatch.setattr("app.e4_communication.routes.check_rate_limit", fail_rate_limit)
+    with _client(database, settings) as client:
+        response = client.post("/api/auth/register", json=valid_payload())
+
+    assert response.status_code == 503
+    assert "category=mongodb_operation_failed" in caplog.text
+    assert "stage=rate_limit_ip" in caplog.text
+    assert "ConnectionFailure" in caplog.text
+    assert "private database connection details" not in caplog.text
+    assert valid_payload()["email"] not in caplog.text
+    assert database["registration_challenges"].documents == []
+
+
+@pytest.mark.asyncio
+async def test_student_and_admin_otp_and_resend_are_delivered_through_brevo_mock():
+    database = FakeDatabase()
+    settings = _settings()
+    delivered = []
+
+    async def brevo_handler(request: httpx.Request) -> httpx.Response:
+        assert request.url == "https://api.brevo.com/v3/smtp/email"
+        assert request.headers["api-key"] == "test-api-key"
+        delivered.append(json.loads(request.content))
+        return httpx.Response(201, json={"messageId": f"mock-{len(delivered)}"}, request=request)
+
+    api_client = httpx.AsyncClient(transport=httpx.MockTransport(brevo_handler))
+    with _client(database, settings) as client:
+        student = client.post("/api/auth/register", json=valid_payload())
+        admin = client.post(
+            "/api/admin/register",
+            headers={"Origin": settings.frontend_origin},
+            json=_admin_payload(),
+        )
+        assert student.status_code == admin.status_code == 202
+
+        challenges = database["registration_challenges"].documents
+        assert len(challenges) == 2
+        for challenge in challenges:
+            challenge["last_sent_at"] = datetime.now(timezone.utc) - timedelta(seconds=61)
+
+        student_resend = client.post(
+            "/api/auth/register/resend",
+            json={"challenge_id": student.json()["challenge_id"]},
+        )
+        admin_resend = client.post(
+            "/api/admin/register/resend",
+            headers={"Origin": settings.frontend_origin},
+            json={"challenge_id": admin.json()["challenge_id"]},
+        )
+        assert student_resend.status_code == admin_resend.status_code == 200
+
+    assert len(database["email_outbox"].documents) == 4
+    async def no_exhausted_events(_query, _update):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(modified_count=0)
+
+    database["email_outbox"].update_many = no_exhausted_events
+    assert await deliver_email_batch(database, settings, client=api_client) == 4
+    await api_client.aclose()
+
+    assert len(delivered) == 4
+    recipients = [message["to"][0]["email"] for message in delivered]
+    assert recipients.count(valid_payload()["email"]) == 2
+    assert recipients.count("admin@example.com") == 2
+    for message in delivered:
+        assert "registration:" in message["textContent"]
+        assert "5 minutes" in message["textContent"]
+        assert message["sender"] == {"name": "CourtSide", "email": "sender@example.com"}
 
 
 def test_student_account_is_created_only_after_valid_otp_and_code_is_single_use(caplog):
@@ -598,4 +740,3 @@ def test_pending_registration_collection_has_unique_email_and_ttl_indexes():
     assert definitions["uq_registration_challenges_email"].unique is True
     assert definitions["ttl_registration_challenges_expiry"].keys == (("expires_at", 1),)
     assert definitions["ttl_registration_challenges_expiry"].expire_after_seconds == 0
-

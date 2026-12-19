@@ -250,8 +250,9 @@ async def test_rejected_plaintext_event_never_reaches_email_delivery(category, m
     monkeypatch.setattr(email_worker, "deliver_email", unexpected_delivery)
     settings = Settings(
         _env_file=None,
-        smtp_email="sender@example.com",
-        smtp_app_password="app-password",
+        brevo_sender_email="sender@example.com",
+        brevo_api_key="test-api-key",
+        brevo_sender_name="CourtSide",
         email_payload_encryption_key=Fernet.generate_key().decode("ascii"),
     )
 
@@ -315,7 +316,7 @@ async def test_email_outbox_retries_with_bounded_backoff_then_fails_terminally()
         state = await fail_email_delivery(
             database,
             event,
-            "smtp_connection_failed",
+            "brevo_network_error",
             retryable=True,
             now=now,
         )
@@ -323,7 +324,7 @@ async def test_email_outbox_retries_with_bounded_backoff_then_fails_terminally()
         assert state == ("failed" if attempt == MAX_EMAIL_ATTEMPTS else "pending")
 
     assert database.outbox.documents[0]["status"] == "failed"
-    assert database.outbox.documents[0]["error_category"] == "smtp_connection_failed"
+    assert database.outbox.documents[0]["error_category"] == "brevo_network_error"
     assert database.outbox.documents[0]["attempts"] == MAX_EMAIL_ATTEMPTS
 
 
@@ -344,7 +345,7 @@ async def test_exhausted_crashed_lease_is_marked_failed_after_expiry():
         event = await claim_email(database, now=now)
         assert event is not None
         if attempt < MAX_EMAIL_ATTEMPTS - 1:
-            await fail_email_delivery(database, event, "smtp_connection_failed", retryable=True, now=now)
+            await fail_email_delivery(database, event, "brevo_network_error", retryable=True, now=now)
             now += timedelta(seconds=400)
     assert event is not None
     assert database.outbox.documents[0]["status"] == "processing"
@@ -365,8 +366,9 @@ async def test_worker_cancellation_leaves_lease_recoverable_and_stale_owner_fenc
     database = MemoryDatabase()
     settings = Settings(
         _env_file=None,
-        smtp_email="sender@example.com",
-        smtp_app_password="app-password",
+        brevo_sender_email="sender@example.com",
+        brevo_api_key="test-api-key",
+        brevo_sender_name="CourtSide",
         email_payload_encryption_key=Fernet.generate_key().decode("ascii"),
     )
     await enqueue_email(
@@ -379,12 +381,12 @@ async def test_worker_cancellation_leaves_lease_recoverable_and_stale_owner_fenc
     )
     delivery_started = asyncio.Event()
 
-    async def wait_for_smtp(*_args):
+    async def wait_for_provider(*_args):
         delivery_started.set()
         await asyncio.Event().wait()
         return DeliveryResult(True)
 
-    monkeypatch.setattr(email_worker, "deliver_email", wait_for_smtp)
+    monkeypatch.setattr(email_worker, "deliver_email", wait_for_provider)
     task = asyncio.create_task(email_worker.deliver_email_batch(database, settings))
     await delivery_started.wait()
     task.cancel()
