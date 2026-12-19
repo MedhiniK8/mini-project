@@ -89,6 +89,7 @@ export function AdminHomePage() {
 export function AdminAnnouncementsPage() {
   const { csrfToken } = useAdminAuth();
   const { data, loading, error, reload } = useAdminData("/api/admin/announcements");
+  const [title, setTitle] = useState("");
   const [content, setContent] = useState("");
   const [startAt, setStartAt] = useState("");
   const [endAt, setEndAt] = useState("");
@@ -102,10 +103,11 @@ export function AdminAnnouncementsPage() {
     try {
       await apiRequest(editingId ? `/api/admin/announcements/${editingId}` : "/api/admin/announcements", {
         method: editingId ? "PUT" : "POST",
-        body: { content, start_at: new Date(startAt).toISOString(), end_at: new Date(endAt).toISOString() },
+        body: { title, content, start_at: new Date(startAt).toISOString(), end_at: new Date(endAt).toISOString() },
         csrfToken,
       });
       setContent("");
+      setTitle("");
       setStartAt("");
       setEndAt("");
       setEditingId("");
@@ -129,6 +131,7 @@ export function AdminAnnouncementsPage() {
   }
   function edit(item) {
     setEditingId(item.announcement_id);
+    setTitle(item.title || "");
     setContent(item.content);
     setStartAt(toLocalDateTimeInput(item.start_at));
     setEndAt(toLocalDateTimeInput(item.end_at));
@@ -138,6 +141,7 @@ export function AdminAnnouncementsPage() {
     <AdminLayout>
       <PageFrame title="Announcements" loading={loading} error={error}>
         <form className="admin-form" onSubmit={create}>
+          <label className="form-field"><span>Title (optional)</span><input value={title} maxLength={180} onChange={(event) => setTitle(event.target.value)} /></label>
           <label className="form-field"><span>Announcement</span><textarea value={content} onChange={(event) => setContent(event.target.value)} required /></label>
           <label className="form-field"><span>Start</span><input type="datetime-local" value={startAt} onChange={(event) => setStartAt(event.target.value)} required /></label>
           <label className="form-field"><span>End</span><input type="datetime-local" value={endAt} onChange={(event) => setEndAt(event.target.value)} required /></label>
@@ -145,13 +149,13 @@ export function AdminAnnouncementsPage() {
           {formSuccess && <p className="form-message form-success" role="status">{formSuccess}</p>}
           <div className="form-actions">
             <button className="button" type="submit">{editingId ? "Save announcement" : "Create announcement"}</button>
-            {editingId && <button className="text-button" type="button" onClick={() => { setEditingId(""); setContent(""); setStartAt(""); setEndAt(""); }}>Cancel edit</button>}
+            {editingId && <button className="text-button" type="button" onClick={() => { setEditingId(""); setTitle(""); setContent(""); setStartAt(""); setEndAt(""); }}>Cancel edit</button>}
           </div>
         </form>
         <div className="admin-table-wrap">
-          <table className="admin-table"><thead><tr><th>Content</th><th>Start</th><th>End</th><th>Status</th><th></th></tr></thead>
+          <table className="admin-table"><thead><tr><th>Title</th><th>Content</th><th>Start</th><th>End</th><th>Status</th><th></th></tr></thead>
             <tbody>{data.map((item) => <tr key={item.announcement_id}>
-              <td>{item.content}</td><td>{new Date(item.start_at).toLocaleString()}</td><td>{new Date(item.end_at).toLocaleString()}</td><td>{item.status}</td>
+              <td>{item.title || "—"}</td><td>{item.content}</td><td>{new Date(item.start_at).toLocaleString()}</td><td>{new Date(item.end_at).toLocaleString()}</td><td>{item.status}</td>
               <td><button className="text-button" type="button" onClick={() => edit(item)}>Edit</button> <button className="text-button" type="button" onClick={() => remove(item.announcement_id)}>Delete</button></td>
             </tr>)}</tbody>
           </table>

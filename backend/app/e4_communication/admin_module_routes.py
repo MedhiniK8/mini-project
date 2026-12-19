@@ -42,6 +42,7 @@ router = APIRouter(prefix="/api/admin", tags=["administration"])
 
 class AnnouncementPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    title: str | None = Field(default=None, max_length=180)
     content: str = Field(min_length=1, max_length=5000)
     start_at: datetime
     end_at: datetime
@@ -53,6 +54,14 @@ class AnnouncementPayload(BaseModel):
         if not value:
             raise ValueError("Announcement content cannot be empty")
         return value
+
+    @field_validator("title")
+    @classmethod
+    def validate_title(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        return value or None
 
     @model_validator(mode="after")
     def validate_dates(self) -> "AnnouncementPayload":
@@ -313,7 +322,14 @@ async def create_admin_announcement(
     start_at = payload.start_at.astimezone(timezone.utc)
     end_at = payload.end_at.astimezone(timezone.utc)
     try:
-        document = await create_announcement(database, admin["_id"], payload.content, start_at, end_at)
+        document = await create_announcement(
+            database,
+            admin["_id"],
+            payload.content,
+            start_at,
+            end_at,
+            payload.title,
+        )
     except PyMongoError as error:
         raise HTTPException(status_code=503, detail="Announcement could not be created.") from error
     document["_id"] = str(document["_id"]) if "_id" in document else None
@@ -336,6 +352,7 @@ async def get_admin_announcements(
 @router.get("/announcements/active")
 async def get_active_admin_announcements(
     database: AsyncDatabase[dict[str, Any]] = Depends(get_database),
+    _admin: tuple[dict[str, Any], dict[str, Any]] = Depends(require_admin),
 ) -> list[dict[str, Any]]:
     documents = await list_active_announcements(database)
     for document in documents:
@@ -360,6 +377,7 @@ async def edit_admin_announcement(
             payload.content,
             payload.start_at.astimezone(timezone.utc),
             payload.end_at.astimezone(timezone.utc),
+            payload.title,
         )
     except PyMongoError as error:
         raise HTTPException(status_code=503, detail="Announcement could not be updated.") from error

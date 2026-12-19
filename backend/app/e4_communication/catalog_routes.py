@@ -13,7 +13,12 @@ from app.e3_persistence.calendar import court_calendar, local_today
 from app.e3_persistence.catalog import list_courts, list_sports
 from app.e3_persistence.mongo import get_database
 from app.e4_communication.auth_routes import optional_student
-from app.e3_persistence.announcements import list_active_announcements
+from app.e3_persistence.announcements import (
+    effective_announcement_title,
+    effective_announcement_published_at,
+    list_public_event_visible_announcements,
+    list_public_recent_announcements,
+)
 
 
 router = APIRouter(prefix="/api")
@@ -33,7 +38,7 @@ async def active_student_announcements(
     database: AsyncDatabase[dict[str, Any]] = Depends(get_database),
 ) -> list[dict[str, Any]]:
     try:
-        documents = await list_active_announcements(database)
+        documents = await list_public_recent_announcements(database)
     except PyMongoError as error:
         raise HTTPException(
             status_code=503,
@@ -43,11 +48,38 @@ async def active_student_announcements(
     for document in documents:
         results.append({
             "announcement_id": document["announcement_id"],
+            "title": effective_announcement_title(document),
             "content": document["content"],
             "start_at": document["start_at"].isoformat(),
             "end_at": document["end_at"].isoformat(),
+            "published_at": effective_announcement_published_at(document).isoformat(),
         })
     return results
+
+
+@router.get("/announcements/public")
+async def public_event_visible_announcements(
+    database: AsyncDatabase[dict[str, Any]] = Depends(get_database),
+) -> list[dict[str, Any]]:
+    """Public Announcements page feed; Home continues using the seven-day feed above."""
+    try:
+        documents = await list_public_event_visible_announcements(database)
+    except PyMongoError as error:
+        raise HTTPException(
+            status_code=503,
+            detail="Announcements are temporarily unavailable.",
+        ) from error
+    return [
+        {
+            "announcement_id": document["announcement_id"],
+            "title": effective_announcement_title(document),
+            "content": document["content"],
+            "start_at": document["start_at"].isoformat(),
+            "end_at": document["end_at"].isoformat(),
+            "published_at": effective_announcement_published_at(document).isoformat(),
+        }
+        for document in documents
+    ]
 
 
 @router.get("/sports")

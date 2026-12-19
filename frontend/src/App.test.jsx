@@ -99,9 +99,10 @@ describe("application routes", () => {
         },
         csrf_token: "student-csrf",
       }),
-      "/api/announcements/active": () => mockResponse([{
+      "/api/announcements/unread": () => mockResponse([{
         announcement_id: "announcement-1",
         content: "Court maintenance this weekend.",
+        is_read: false,
       }]),
       "/api/sports": () => mockResponse([{
         sport_id: "sport-1",
@@ -123,13 +124,15 @@ describe("application routes", () => {
 
     expect(await screen.findByRole("heading", { name: /make room/i })).toBeInTheDocument();
     expect(screen.getByText("Asha Reddy")).toBeInTheDocument();
-    expect(await screen.findByText("Court maintenance this weekend.")).toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: "Court maintenance this weekend." })).toHaveAttribute(
+      "href", "/announcements?selected=announcement-1",
+    );
     expect(await screen.findByRole("heading", { name: "Basketball" })).toBeInTheDocument();
     expect(document.querySelector(".hero-image-placeholder")).toBeInTheDocument();
 
     const requestPaths = fetchMock.mock.calls.map(([request]) => new URL(String(request)).pathname);
     for (const path of [
-      "/api/announcements/active",
+      "/api/announcements/unread",
       "/api/sports",
       "/api/sports/sport-1/courts",
       "/api/equipment",
@@ -316,6 +319,24 @@ describe("application routes", () => {
   it("renders a public About page", () => {
     renderAt("/about");
     expect(screen.getByRole("heading", { name: /more time for the game/i })).toBeInTheDocument();
+  });
+
+  it("opens the public announcements page for logged-out visitors", async () => {
+    renderAt("/announcements?selected=public-1", {
+      "/api/announcements/public": () => mockResponse([{
+        announcement_id: "public-1",
+        content: "Public campus update",
+        start_at: "2026-12-17T00:00:00Z",
+        end_at: "2026-12-24T00:00:00Z",
+        published_at: "2026-12-17T00:00:00Z",
+      }]),
+    });
+
+    expect(await screen.findByRole("heading", { name: "Announcements" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /public announcement: public campus update/i }))
+      .toHaveClass("announcement-card-action");
+    expect(screen.getByRole("link", { name: "Log in" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Mark all as read" })).not.toBeInTheDocument();
   });
 
   it("renders registration without email verification", () => {

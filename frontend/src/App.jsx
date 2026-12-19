@@ -7,9 +7,10 @@ import LoginPage from "./pages/LoginPage.jsx";
 import MyBookingsPage from "./pages/MyBookingsPage.jsx";
 import RegisterPage from "./pages/RegisterPage.jsx";
 import AboutPage from "./pages/AboutPage.jsx";
+import AnnouncementsPage from "./pages/AnnouncementsPage.jsx";
 import SettingsPage from "./pages/SettingsPage.jsx";
 import { AuthProvider, useAuth } from "./auth.jsx";
-import { AdminAuthProvider } from "./adminAuth.jsx";
+import { AdminAuthProvider, useAdminAuth } from "./adminAuth.jsx";
 import { ProtectedAdminRoute } from "./components/AdminLayout.jsx";
 import { AdminRegisterPage } from "./pages/AdminAuthPages.jsx";
 import {
@@ -32,6 +33,21 @@ function ProtectedRoute({ children }) {
   return children;
 }
 
+function AuthenticatedAnnouncementsPage() {
+  const { user, csrfToken: studentCsrf, loading: studentLoading } = useAuth();
+  const { admin, csrfToken: adminCsrf, loading: adminLoading } = useAdminAuth();
+  if (studentLoading || adminLoading) {
+    return <main className="page-loading" role="status">Restoring your session…</main>;
+  }
+  return (
+    <AnnouncementsPage
+      csrfToken={admin && !user ? adminCsrf : studentCsrf}
+      isAdmin={Boolean(admin && !user)}
+      isAuthenticated={Boolean(user || admin)}
+    />
+  );
+}
+
 export function AppRoutes() {
   return (
     <Routes>
@@ -45,6 +61,7 @@ export function AppRoutes() {
       <Route path="/my-bookings" element={<ProtectedRoute><MyBookingsPage /></ProtectedRoute>} />
       <Route path="/settings" element={<ProtectedRoute><SettingsPage /></ProtectedRoute>} />
       <Route path="/about" element={<AboutPage />} />
+      <Route path="/announcements" element={<AuthenticatedAnnouncementsPage />} />
       <Route path="/admin/register" element={<AdminRegisterPage />} />
       <Route path="/admin/login" element={<Navigate to="/login" replace />} />
       <Route path="/admin" element={<ProtectedAdminRoute><AdminHomePage /></ProtectedAdminRoute>} />

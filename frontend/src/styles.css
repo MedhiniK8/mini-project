@@ -464,12 +464,97 @@ h1, h2, h3, .brand-lockup, .auth-brand { font-family: Inter, -apple-system, Blin
   gap: 16px;
   align-items: center;
   padding: 14px 18px;
-  border: 1px solid #F3C8BC;
+  border: 1px solid var(--brand-orange);
   border-radius: 10px;
-  background: #FFF5F1;
+  background: var(--surface-subtle);
   color: var(--brand-navy);
 }
 .student-announcement p { margin: 0; }
+
+.announcement-notification {
+  position: relative;
+  z-index: 25;
+  display: flex;
+  width: min(100% - 48px, 1200px);
+  min-height: 58px;
+  align-items: center;
+  gap: 12px;
+  margin: 12px auto 0;
+  padding: 9px 14px;
+  border: 1px solid var(--brand-orange);
+  border-radius: 10px;
+  background: var(--surface-subtle);
+  color: var(--brand-navy);
+}
+.announcement-notification-mark {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  flex: 0 0 auto;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--brand-orange);
+  color: white;
+  font-weight: 800;
+}
+.announcement-notification-copy { display: grid; min-width: 0; flex: 1; gap: 2px; }
+.announcement-notification-copy strong { color: var(--brand-orange-dark); font-size: 11px; }
+.announcement-notification-copy a { overflow: hidden; font-size: 13px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+.announcement-notification-copy a:hover, .announcement-notification-dropdown a:hover { color: var(--brand-blue); }
+.announcement-notification-menu { position: relative; }
+.announcement-expand-button {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--brand-navy);
+  cursor: pointer;
+}
+.announcement-notification-dropdown {
+  position: absolute;
+  z-index: 50;
+  top: calc(100% + 8px);
+  right: 0;
+  display: grid;
+  width: min(340px, calc(100vw - 36px));
+  max-height: 60vh;
+  gap: 2px;
+  overflow-y: auto;
+  padding: 7px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: var(--shadow-elevated);
+}
+.announcement-notification-dropdown a { padding: 10px; border-radius: 7px; color: var(--text-primary); font-size: 12px; }
+.announcement-notification-dropdown .announcement-view-all { border-top: 1px solid var(--border); color: var(--brand-blue); font-weight: 700; }
+.announcement-notification-view { color: var(--brand-blue); font-size: 11px; font-weight: 700; white-space: nowrap; }
+.announcements-page { width: min(100% - 48px, 1000px); margin: 38px auto 72px; }
+.announcements-heading { display: flex; align-items: center; justify-content: space-between; gap: 20px; margin-bottom: 22px; }
+.announcements-heading h1 { margin: 0 0 7px; color: var(--brand-navy); font-size: clamp(26px, 4vw, 36px); }
+.announcements-heading p:not(.eyebrow) { margin: 0; color: var(--text-secondary); }
+.announcement-list { display: grid; gap: 12px; }
+.announcement-card { overflow: hidden; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); box-shadow: var(--shadow-card); }
+.announcement-card-unread { border-color: var(--brand-orange); background: var(--surface-subtle); }
+.announcement-card-selected { outline: 2px solid var(--brand-blue); outline-offset: 2px; }
+.announcement-card-action { display: grid; width: 100%; gap: 9px; padding: 17px 20px; border: 0; background: transparent; color: var(--text-primary); text-align: left; cursor: pointer; }
+.announcement-card-action:hover { background: var(--surface-subtle); }
+.announcement-card-unread .announcement-card-action:hover { background: var(--surface-inset); }
+.announcement-card-status { width: fit-content; padding: 3px 8px; border-radius: 999px; background: var(--surface-inset); color: var(--text-muted); font-size: 10px; font-weight: 750; text-transform: uppercase; }
+.announcement-card-unread .announcement-card-status { background: var(--surface-inset); color: var(--brand-orange-dark); }
+.announcement-card-content { font-size: 15px; line-height: 1.55; white-space: pre-wrap; }
+.announcement-card-action time { color: var(--text-muted); font-size: 11px; }
+@media (max-width: 600px) {
+  .announcement-notification { width: calc(100% - 28px); gap: 8px; padding: 8px 10px; }
+  .announcement-notification-copy a { font-size: 12px; }
+  .announcement-notification-view { font-size: 10px; }
+  .announcements-page { width: calc(100% - 28px); margin-top: 25px; }
+  .announcements-heading { align-items: flex-start; flex-direction: column; }
+  .announcement-card-action { padding: 15px; }
+}
 
 .admin-shell { min-height: 100vh; background: var(--page-bg); }
 .admin-sidebar {

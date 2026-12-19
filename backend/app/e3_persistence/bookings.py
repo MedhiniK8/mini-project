@@ -10,7 +10,12 @@ from zoneinfo import ZoneInfo
 from pymongo import ASCENDING
 from pymongo.asynchronous.database import AsyncDatabase
 
+from app.config import Settings
 from app.contracts.booking import BookingRequest
+from app.e3_persistence.booking_email_notifications import (
+    enqueue_booking_cancellation_email,
+    enqueue_booking_confirmation_email,
+)
 from app.e3_persistence.outbox import enqueue_calendar_event, new_calendar_event_id
 
 
@@ -247,6 +252,9 @@ async def create_booking(
     request: BookingRequest,
     user_id: str,
     idempotency_key: str,
+    *,
+    student: dict[str, Any],
+    settings: Settings,
 ) -> dict[str, Any]:
     fingerprint = request_fingerprint(request)
     existing = await database["bookings"].find_one(
@@ -363,6 +371,16 @@ async def create_booking(
             "created_at": now,
         }
         await database["bookings"].insert_one(booking, session=session)
+        await enqueue_booking_confirmation_email(
+            database,
+            booking=booking,
+            student=student,
+            sport=sport,
+            court=court,
+            equipment=equipment,
+            settings=settings,
+            session=session,
+        )
         await enqueue_calendar_event(database, booking["court_id"], event_id, session)
         return booking
 
@@ -420,6 +438,9 @@ async def cancel_booking(
     database: AsyncDatabase[dict[str, Any]],
     booking_id: str,
     user_id: str,
+    *,
+    student: dict[str, Any],
+    settings: Settings,
 ) -> dict[str, Any]:
     event_id = new_calendar_event_id()
 
@@ -461,6 +482,23 @@ async def cancel_booking(
             {"booking_id": booking_id}, session=session
         )
         booking["status"] = "cancelled"
+        sport = await database["sports"].find_one(
+            {"sport_id": booking["sport_id"]}, session=session
+        )
+        court = (
+            await database["courts"].find_one({"court_id": court_id}, session=session)
+            if court_id
+            else None
+        )
+        await enqueue_booking_cancellation_email(
+            database,
+            booking=booking,
+            student=student,
+            sport=sport,
+            court=court,
+            settings=settings,
+            session=session,
+        )
         if court_id:
             await enqueue_calendar_event(database, court_id, event_id, session)
         return booking
