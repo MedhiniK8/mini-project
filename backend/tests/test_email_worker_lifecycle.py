@@ -1,11 +1,12 @@
 import asyncio
+import logging
 
 from fastapi.testclient import TestClient
 import pytest
 
 from app.config import Settings
 from app.e4_communication import email_worker
-from app.main import create_app
+from app.main import _configure_application_logging, create_app
 
 
 class FakeMongoManager:
@@ -25,8 +26,9 @@ class FakeMongoManager:
 
 
 def test_email_worker_starts_and_stops_with_app_lifespan_without_provider(
-    monkeypatch,
+    monkeypatch, caplog,
 ) -> None:
+    caplog.set_level("INFO")
     database = object()
     manager = FakeMongoManager(database)
     started = []
@@ -50,10 +52,12 @@ def test_email_worker_starts_and_stops_with_app_lifespan_without_provider(
     with TestClient(create_app(settings, manager)):
         assert manager.ready is True
         assert len(started) == 2
+        assert logging.getLogger("app").level == logging.INFO
 
     assert manager.closed is True
     assert manager.ready is False
     assert len(stopped) == 2
+    assert "Background workers scheduled" in caplog.text
 
 
 def test_email_worker_is_not_started_when_mongodb_is_unavailable(monkeypatch) -> None:
@@ -69,6 +73,31 @@ def test_email_worker_is_not_started_when_mongodb_is_unavailable(monkeypatch) ->
 
     assert started == []
     assert manager.closed is True
+
+
+def test_application_info_logs_have_a_stderr_handler_without_root_handlers():
+    root_logger = logging.getLogger()
+    application_logger = logging.getLogger("app")
+    original_root_handlers = root_logger.handlers[:]
+    original_app_handlers = application_logger.handlers[:]
+    original_app_level = application_logger.level
+    original_propagate = application_logger.propagate
+    try:
+        root_logger.handlers.clear()
+        application_logger.handlers.clear()
+        _configure_application_logging()
+
+        assert application_logger.level == logging.INFO
+        assert application_logger.propagate is False
+        assert len(application_logger.handlers) == 1
+        assert isinstance(application_logger.handlers[0], logging.StreamHandler)
+    finally:
+        application_logger.handlers.clear()
+        application_logger.handlers.extend(original_app_handlers)
+        application_logger.setLevel(original_app_level)
+        application_logger.propagate = original_propagate
+        root_logger.handlers.clear()
+        root_logger.handlers.extend(original_root_handlers)
 
 
 def test_email_worker_logs_start_and_shutdown_without_sensitive_values(

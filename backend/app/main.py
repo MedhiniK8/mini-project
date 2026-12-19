@@ -32,11 +32,26 @@ from app.e4_communication.routes import router
 _LOGGER = logging.getLogger(__name__)
 
 
+def _configure_application_logging() -> None:
+    """Make application INFO diagnostics visible with Uvicorn's default logging."""
+    application_logger = logging.getLogger("app")
+    application_logger.setLevel(logging.INFO)
+    root_logger = logging.getLogger()
+    if not application_logger.handlers and not root_logger.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(
+            logging.Formatter("%(levelname)s %(name)s %(message)s")
+        )
+        application_logger.addHandler(handler)
+        application_logger.propagate = False
+
+
 def create_app(
     settings: Settings | None = None,
     mongo_manager: MongoConnectionManager | None = None,
 ) -> FastAPI:
     """Build the API; no client or network connection is created at import time."""
+    _configure_application_logging()
     configured_settings = settings or Settings()
     manager = mongo_manager or MongoConnectionManager(configured_settings)
     concurrency = InMemoryConcurrencyService()
