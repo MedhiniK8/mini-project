@@ -68,14 +68,18 @@ def test_email_templates_create_text_and_responsive_html_payload() -> None:
     assert "&lt;Reddy&gt;" in payload["htmlContent"]
 
 
-async def _deliver_with_response(status: int, *, headers=None, body=""):
+async def _deliver_with_response(status: int, *, headers=None, body="", idempotency_key=None):
     requests = []
     async def handler(request):
         requests.append(request)
         return httpx.Response(status, headers=headers, text=body, request=request)
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     result = await deliver_email(
-        _provider_settings(), "recipient@example.com", EmailContent("Subject", "Text", "<p>HTML</p>"), client=client
+        _provider_settings(),
+        "recipient@example.com",
+        EmailContent("Subject", "Text", "<p>HTML</p>"),
+        client=client,
+        idempotency_key=idempotency_key,
     )
     await client.aclose()
     return result, requests
@@ -219,6 +223,19 @@ async def test_worker_retries_brevo_rate_limit_using_bounded_retry_after(caplog)
     assert "Email outbox event pending: category=brevo_rate_limited" in caplog.text
     assert "recipient@example.com" not in caplog.text
     assert "123456" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_brevo_announcement_idempotency_replay_is_treated_as_already_accepted():
+    key = "2d4f9a10-5dc0-5cf5-9f45-8417c550c433"
+    result, requests = await _deliver_with_response(
+        400,
+        body='{"code":"duplicate_parameter","message":"Request already processed"}',
+        idempotency_key=key,
+    )
+    assert result.accepted is True
+    payload = json.loads(requests[0].content)
+    assert payload["headers"] == {"IdempotencyKey": key}
 
 
 @pytest.mark.asyncio

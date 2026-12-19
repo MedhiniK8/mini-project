@@ -3,6 +3,7 @@
 import asyncio
 import logging
 from typing import Any
+from uuid import NAMESPACE_URL, uuid5
 
 import httpx
 from pymongo.asynchronous.database import AsyncDatabase
@@ -31,6 +32,7 @@ _SAFE_EVENT_CATEGORIES = frozenset(
         "infrastructure_test",
         "booking_confirmation",
         "booking_cancellation",
+        "announcement_notification",
     }
 )
 
@@ -80,11 +82,34 @@ async def deliver_email_batch(
             )
             result = DeliveryResult(False, "email_payload_invalid", False)
         else:
+            idempotency_key = (
+                str(uuid5(NAMESPACE_URL, event["event_key"]))
+                if event_category in {
+                    "announcement_notification",
+                    "booking_confirmation",
+                    "booking_cancellation",
+                }
+                else None
+            )
+            delivery_options = (
+                {"idempotency_key": idempotency_key}
+                if idempotency_key is not None
+                else {}
+            )
             if client is None:
-                result = await deliver_email(settings, event["recipient"], content)
+                result = await deliver_email(
+                    settings,
+                    event["recipient"],
+                    content,
+                    **delivery_options,
+                )
             else:
                 result = await deliver_email(
-                    settings, event["recipient"], content, client=client
+                    settings,
+                    event["recipient"],
+                    content,
+                    client=client,
+                    **delivery_options,
                 )
 
         if result.accepted:

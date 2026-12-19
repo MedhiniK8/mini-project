@@ -1,5 +1,6 @@
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
+from uuid import NAMESPACE_URL, uuid5
 
 import asyncio
 import pytest
@@ -415,3 +416,57 @@ def test_tampered_queued_sensitive_content_is_rejected():
 
     with pytest.raises(EmailPayloadEncryptionUnavailable):
         content_from_event(settings, event)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "category,event_key",
+    [
+        ("booking_confirmation", "booking-confirmation:booking-123"),
+        ("booking_cancellation", "booking-cancellation:booking-123"),
+    ],
+)
+async def test_booking_email_worker_retry_reuses_provider_idempotency_key(
+    monkeypatch, category, event_key
+):
+    from app.e4_communication import email_worker
+    from app.e4_communication.email_service import DeliveryResult
+
+    database = MemoryDatabase()
+    key = Fernet.generate_key().decode("ascii")
+    settings = Settings(
+        _env_file=None,
+        brevo_sender_email="sender@example.com",
+        brevo_api_key="test-api-key",
+        brevo_sender_name="CourtSide",
+        email_payload_encryption_key=key,
+    )
+    await enqueue_email(
+        database,
+        event_key=event_key,
+        recipient="student@example.com",
+        category=category,
+        content=EmailContent("Booking update", "Message", "<p>Message</p>"),
+        settings=settings,
+    )
+    results = iter(
+        [
+            DeliveryResult(False, "brevo_timeout", True),
+            DeliveryResult(True),
+        ]
+    )
+    provider_keys = []
+
+    async def deliver(_settings, _recipient, _content, **kwargs):
+        provider_keys.append(kwargs["idempotency_key"])
+        return next(results)
+
+    monkeypatch.setattr(email_worker, "deliver_email", deliver)
+    assert await email_worker.deliver_email_batch(database, settings) == 0
+    event = database.outbox.documents[0]
+    assert event["status"] == "pending"
+    event["available_at"] = datetime.now(timezone.utc) - timedelta(seconds=1)
+
+    assert await email_worker.deliver_email_batch(database, settings) == 1
+    assert provider_keys == [str(uuid5(NAMESPACE_URL, event_key))] * 2
+    assert event["status"] == "delivered"
