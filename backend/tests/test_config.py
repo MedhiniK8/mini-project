@@ -19,7 +19,15 @@ from app.config import Settings
         ),
         (
             "https://mini-project-tan-nine.vercel.app:443/",
-            "https://mini-project-tan-nine.vercel.app:443",
+            "https://mini-project-tan-nine.vercel.app",
+        ),
+        (
+            "https://mini-project-hfwhtpnt1-medhinik8s-projects.vercel.app/",
+            "https://mini-project-hfwhtpnt1-medhinik8s-projects.vercel.app",
+        ),
+        (
+            "HTTPS://MINI-PROJECT-HFWHTPNT1-MEDHINIK8S-PROJECTS.VERCEL.APP/",
+            "https://mini-project-hfwhtpnt1-medhinik8s-projects.vercel.app",
         ),
     ],
 )
@@ -36,7 +44,10 @@ def test_frontend_origin_accepts_configured_hosts_and_normalizes(
         "http://example.com",
         "https://example.com",
         "https://mini-project-tan-nine.vercel.app:444",
-        "https://preview-mini-project-tan-nine.vercel.app",
+        "https://preview.example.com",
+        "https://mini-project.vercel.app.evil.example",
+        "https://bad..vercel.app",
+        "https://mini-project-preview.vercel.app:444",
         "http://localhost",
         "http://localhost:0",
         "http://localhost:65536",
@@ -79,4 +90,40 @@ def test_origin_change_preserves_existing_security_and_database_settings() -> No
     assert isinstance(settings.admin_registration_secret, SecretStr)
     assert settings.session_lifetime_seconds == 3600
     assert settings.session_cookie_secure is True
+    assert settings.session_cookie_is_secure is True
     assert settings.session_cookie_name == "courtside_session"
+    assert settings.session_cookie_samesite == "none"
+
+
+def test_local_session_cookie_policy_remains_strict_and_insecure_for_development() -> None:
+    settings = Settings(_env_file=None, frontend_origin="http://localhost:5173")
+
+    assert settings.session_cookie_secure is False
+    assert settings.session_cookie_is_secure is False
+    assert settings.session_cookie_samesite == "strict"
+
+
+def test_production_frontend_origin_forces_secure_cross_site_cookie_policy() -> None:
+    settings = Settings(
+        _env_file=None,
+        frontend_origin="https://mini-project-tan-nine.vercel.app",
+        session_cookie_secure=False,
+    )
+
+    assert settings.session_cookie_is_secure is True
+    assert settings.session_cookie_samesite == "none"
+
+
+def test_vercel_preview_origin_uses_secure_cross_site_cookie_policy() -> None:
+    settings = Settings(
+        _env_file=None,
+        frontend_origin=(
+            "https://mini-project-hfwhtpnt1-medhinik8s-projects.vercel.app/"
+        ),
+    )
+
+    assert settings.frontend_origin == (
+        "https://mini-project-hfwhtpnt1-medhinik8s-projects.vercel.app"
+    )
+    assert settings.session_cookie_is_secure is True
+    assert settings.session_cookie_samesite == "none"

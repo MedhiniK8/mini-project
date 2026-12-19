@@ -1,5 +1,6 @@
 """Implemented registration, liveness, and readiness routes."""
 
+import logging
 import secrets
 from typing import Any
 
@@ -36,6 +37,7 @@ from app.e3_persistence.registration_otp import (
 from app.e4_communication.rate_limiting import check_rate_limit
 
 router = APIRouter(prefix="/api")
+_LOGGER = logging.getLogger(__name__)
 
 
 @router.post(
@@ -49,14 +51,18 @@ async def register(
     database: AsyncDatabase[dict[str, Any]] = Depends(get_database),
 ) -> RegistrationChallengeResponse:
     """Validate and queue student registration verification without creating an account."""
+    stage = "rate_limit_ip"
     try:
         await check_rate_limit(
             database, request, "student-register-otp-ip", getattr(request.client, "host", "unknown"), 10
         )
+        stage = "rate_limit_email"
         await check_rate_limit(
             database, request, "student-register-otp-email", registration.email, 5
         )
+        stage = "password_hash"
         password_hash = await hash_password(registration.password.get_secret_value())
+        stage = "challenge_transaction"
         challenge_id = await start_registration_challenge(
             database,
             request.app.state.settings,
@@ -74,8 +80,14 @@ async def register(
     except RegistrationChallengeConflict as error:
         # Keep the response shape and status the same as a newly created challenge.
         # This opaque ID intentionally has no backing challenge for an existing account.
+        _LOGGER.info(
+            "Student registration challenge not queued: category=registration_conflict"
+        )
         challenge_id = secrets.token_hex(12)
     except (RegistrationEmailUnavailable, EmailPayloadEncryptionUnavailable) as error:
+        _LOGGER.warning(
+            "Student registration unavailable: category=registration_email_configuration"
+        )
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Registration email service is unavailable.",
@@ -88,6 +100,16 @@ async def register(
     except HTTPException:
         raise
     except PyMongoError as error:
+        mongo_code = getattr(error, "code", None)
+        if not isinstance(mongo_code, int):
+            mongo_code = None
+        _LOGGER.warning(
+            "Student registration unavailable: category=mongodb_operation_failed "
+            "stage=%s error_type=%s mongo_code=%s",
+            stage,
+            type(error).__name__,
+            mongo_code,
+        )
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Registration is temporarily unavailable.",
@@ -164,11 +186,18 @@ async def resend_registration(
         )
     except RegistrationOtpCooldown as error:
         # Do not distinguish a live challenge's cooldown from an unknown challenge ID.
+        _LOGGER.info("Student OTP resend not queued: category=resend_cooldown")
         return RegistrationResendResponse()
     except RegistrationChallengeUnavailable as error:
+        _LOGGER.info(
+            "Student OTP resend not queued: category=resend_challenge_unavailable"
+        )
         return RegistrationResendResponse()
     except (RegistrationEmailUnavailable, EmailPayloadEncryptionUnavailable):
         # The service defers before mutation/queueing when a challenge key is unavailable.
+        _LOGGER.warning(
+            "Student OTP resend not queued: category=resend_email_configuration"
+        )
         return RegistrationResendResponse()
     except HTTPException:
         raise

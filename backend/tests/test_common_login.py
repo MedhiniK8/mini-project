@@ -209,8 +209,110 @@ def test_common_login_authenticates_students_and_both_existing_admins(
             "X-CSRF-Token": body["csrf_token"],
         }
         assert client.post(logout_path, headers=logout_headers).status_code == 204
-        assert database["sessions"].documents == []
         assert client.get(identity_path).status_code == 401
+        assert database["sessions"].documents == []
+
+
+@pytest.mark.parametrize(
+    ("email", "password", "identity_path", "logout_path"),
+    [
+        ("student@example.com", "StudentPass123", "/api/auth/me", "/api/auth/logout"),
+        ("first.admin@example.com", "FirstAdmin123", "/api/admin/me", "/api/admin/logout"),
+    ],
+)
+@pytest.mark.parametrize(
+    "frontend_origin",
+    [
+        "https://mini-project-tan-nine.vercel.app",
+        "https://mini-project-hfwhtpnt1-medhinik8s-projects.vercel.app",
+    ],
+)
+def test_cross_site_cookie_login_restore_logout_and_cors(
+    email: str,
+    password: str,
+    identity_path: str,
+    logout_path: str,
+    frontend_origin: str,
+) -> None:
+    settings = Settings(
+        _env_file=None,
+        frontend_origin=frontend_origin,
+    )
+    application = create_app(settings)
+    database = FakeDatabase()
+
+    async def provide_database() -> FakeDatabase:
+        return database
+
+    application.dependency_overrides[get_database] = provide_database
+    with TestClient(application, base_url="https://testserver") as client:
+        preflight = client.options(
+            "/api/auth/common-login",
+            headers={
+                "Origin": frontend_origin,
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "content-type",
+            },
+        )
+        assert preflight.status_code == 200
+        assert preflight.headers["access-control-allow-origin"] == frontend_origin
+        assert preflight.headers["access-control-allow-credentials"] == "true"
+
+        login = client.post(
+            "/api/auth/common-login",
+            headers={"Origin": frontend_origin},
+            json={"email": email, "password": password},
+        )
+        assert login.status_code == 200
+        set_cookie = login.headers["set-cookie"].lower()
+        assert "samesite=none" in set_cookie
+        assert "secure" in set_cookie
+        assert "httponly" in set_cookie
+
+        restored = client.get(identity_path)
+        assert restored.status_code == 200
+
+        logout = client.post(
+            logout_path,
+            headers={
+                "Origin": frontend_origin,
+                "X-CSRF-Token": login.json()["csrf_token"],
+            },
+        )
+        assert logout.status_code == 204
+        deleted_cookie = logout.headers["set-cookie"].lower()
+        assert "samesite=none" in deleted_cookie
+        assert "secure" in deleted_cookie
+        assert client.get(identity_path).status_code == 401
+        assert database["sessions"].documents == []
+
+
+@pytest.mark.parametrize(
+    "frontend_origin",
+    [
+        "https://mini-project-tan-nine.vercel.app",
+        "https://mini-project-hfwhtpnt1-medhinik8s-projects.vercel.app",
+    ],
+)
+def test_vercel_origins_receive_exact_cors_allowlist_with_credentials(
+    frontend_origin: str,
+) -> None:
+    settings = Settings(_env_file=None, frontend_origin=frontend_origin)
+    application = create_app(settings)
+
+    with TestClient(application) as client:
+        response = client.options(
+            "/api/auth/common-login",
+            headers={
+                "Origin": frontend_origin,
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "content-type",
+            },
+        )
+
+    assert response.status_code == 200
+    assert response.headers["access-control-allow-origin"] == frontend_origin
+    assert response.headers["access-control-allow-credentials"] == "true"
 
 
 def test_common_login_rejects_invalid_credentials_without_creating_a_session(

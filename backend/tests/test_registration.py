@@ -199,8 +199,9 @@ def registration_client(settings: Settings):
         return database
 
     configured_settings = settings.model_copy(update={
-        "smtp_email": SecretStr("sender@example.com"),
-        "smtp_app_password": SecretStr("test-app-password"),
+        "brevo_api_key": SecretStr("test-api-key"),
+        "brevo_sender_email": "sender@example.com",
+        "brevo_sender_name": "CourtSide",
         "email_payload_encryption_key": SecretStr(Fernet.generate_key().decode("ascii")),
     })
     database.settings = configured_settings
@@ -432,17 +433,21 @@ def test_registration_accepts_single_letter_name_with_period(registration_client
     assert response.status_code == 202
 
 
-def test_registration_requires_mongodb_configuration(settings: Settings) -> None:
+def test_registration_requires_mongodb_configuration(settings: Settings, caplog) -> None:
     with TestClient(create_app(settings)) as client:
         response = client.post("/api/auth/register", json=valid_payload())
 
     assert response.status_code == 503
+    assert "category=mongodb_unconfigured" in caplog.text
 
 
-def test_registration_reports_database_failure_without_connection_details(settings: Settings) -> None:
+def test_registration_reports_database_failure_without_connection_details(
+    settings: Settings, caplog
+) -> None:
     configured = settings.model_copy(update={
-        "smtp_email": SecretStr("sender@example.com"),
-        "smtp_app_password": SecretStr("test-app-password"),
+        "brevo_api_key": SecretStr("test-api-key"),
+        "brevo_sender_email": "sender@example.com",
+        "brevo_sender_name": "CourtSide",
         "email_payload_encryption_key": SecretStr(Fernet.generate_key().decode("ascii")),
     })
     application = create_app(configured)
@@ -457,6 +462,9 @@ def test_registration_reports_database_failure_without_connection_details(settin
     assert response.status_code == 503
     assert response.json() == {"detail": "Registration is temporarily unavailable."}
     assert "connection details" not in response.text
+    assert "category=mongodb_operation_failed" in caplog.text
+    assert "stage=challenge_transaction" in caplog.text
+    assert "connection details" not in caplog.text
 
 
 @pytest.mark.parametrize("first_digit", ["6", "7", "8", "9"])

@@ -79,11 +79,13 @@ async def get_database(request: Request) -> AsyncDatabase[dict[str, Any]]:
     """FastAPI dependency for future database-backed endpoints."""
     manager: MongoConnectionManager = request.app.state.mongo
     if manager.database is None:
+        logger.warning("Database-backed request unavailable: category=mongodb_unconfigured")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Database-backed features are unavailable because MongoDB is not configured.",
         )
     if not manager.indexes_ready:
+        logger.warning("Database-backed request unavailable: category=mongodb_indexes_not_ready")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Database-backed features are unavailable until index readiness is verified.",
