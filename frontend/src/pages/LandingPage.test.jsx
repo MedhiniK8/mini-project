@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { AuthProvider } from "../auth.jsx";
+import { AdminAuthProvider } from "../adminAuth.jsx";
 import LandingPage from "./LandingPage.jsx";
 
 function response(body, status = 200) {
@@ -12,24 +13,24 @@ function response(body, status = 200) {
   };
 }
 
-function renderLandingPage(announcementResponse, { sportsResponse } = {}) {
+function renderLandingPage({ sportsResponse, announcementsResponse } = {}) {
   vi.stubGlobal("fetch", (input) => {
     const url = new URL(String(input));
     if (url.pathname === "/api/auth/me") {
       return Promise.resolve(response({ detail: "Not logged in." }, 401));
     }
-    if (url.pathname === "/api/announcements/active") {
-      return announcementResponse;
-    }
     if (url.pathname === "/api/sports") {
       return sportsResponse || Promise.resolve(response([]));
+    }
+    if (url.pathname === "/api/announcements/active") {
+      return announcementsResponse || Promise.resolve(response([]));
     }
     return Promise.resolve(response([]));
   });
 
   return render(
     <MemoryRouter>
-      <AuthProvider><LandingPage /></AuthProvider>
+      <AuthProvider><AdminAuthProvider><LandingPage /></AdminAuthProvider></AuthProvider>
     </MemoryRouter>,
   );
 }
@@ -39,65 +40,30 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("Student announcement loading", () => {
-  it("shows loading before rendering active announcements with existing styling", async () => {
-    let resolveResponse;
-    const pendingResponse = new Promise((resolve) => {
-      resolveResponse = resolve;
-    });
-    renderLandingPage(pendingResponse);
-
-    expect(screen.getByText("Loading announcements…")).toHaveAttribute("role", "status");
-    expect(screen.getByRole("region", { name: "Active announcements" })).toBeInTheDocument();
-    resolveResponse(response([{
-      announcement_id: "announcement-1",
-      content: "Court maintenance this weekend.",
-    }]));
-
-    const announcement = await screen.findByText("Court maintenance this weekend.");
-    expect(announcement.closest("article")).toHaveClass("student-announcement");
-  });
-
-  it("renders each active announcement when multiple announcements are available", async () => {
-    renderLandingPage(Promise.resolve(response([
-      { announcement_id: "announcement-1", content: "Court maintenance this weekend." },
-      { announcement_id: "announcement-2", content: "Bookings open for the holiday." },
-    ])));
-
-    const section = await screen.findByRole("region", { name: "Active announcements" });
-    const cards = await within(section).findAllByRole("article");
-    expect(cards).toHaveLength(2);
-    expect(within(section).getByText("Court maintenance this weekend.")).toBeInTheDocument();
-    expect(within(section).getByText("Bookings open for the holiday.")).toBeInTheDocument();
-  });
-
-  it("hides the entire announcements section when there are no active announcements", async () => {
-    renderLandingPage(Promise.resolve(response([])));
-
-    await waitFor(() => {
-      expect(screen.queryByRole("region", { name: "Active announcements" })).not.toBeInTheDocument();
-    });
-    expect(screen.queryByText(/no active announcements|no announcements/i)).not.toBeInTheDocument();
-  });
-
-  it("shows an error instead of presenting a failed request as an empty result", async () => {
-    renderLandingPage(Promise.resolve(response({ detail: "unavailable" }, 503)));
-
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Announcements could not be loaded.",
-    );
-    expect(screen.getByRole("region", { name: "Active announcements" })).toBeInTheDocument();
-    expect(screen.queryByText(/no active announcements|no announcements/i)).not.toBeInTheDocument();
-  });
-});
-
 describe("Player Home catalog loading", () => {
+  it("shows the public announcement bar on Home for logged-out visitors", async () => {
+    renderLandingPage({
+      announcementsResponse: Promise.resolve(response([{
+        announcement_id: "public-home",
+        content: "Gym hours updated",
+        start_at: "2026-12-17T00:00:00Z",
+        end_at: "2026-12-24T00:00:00Z",
+        published_at: "2026-12-17T00:00:00Z",
+      }])),
+    });
+
+    expect(await screen.findByRole("link", { name: "Gym hours updated" })).toHaveAttribute(
+      "href", "/announcements?selected=public-home",
+    );
+    expect(screen.getByRole("region", { name: "Recent announcements" })).toBeInTheDocument();
+  });
+
   it("shows loading while the sports request is pending, then renders the catalog", async () => {
     let resolveSports;
     const pendingSports = new Promise((resolve) => {
       resolveSports = resolve;
     });
-    renderLandingPage(Promise.resolve(response([])), { sportsResponse: pendingSports });
+    renderLandingPage({ sportsResponse: pendingSports });
 
     expect(screen.getByText("Loading sports catalog…")).toHaveAttribute("role", "status");
     resolveSports(response([{
@@ -110,7 +76,7 @@ describe("Player Home catalog loading", () => {
   });
 
   it("shows an API error while keeping the Player Home layout visible", async () => {
-    renderLandingPage(Promise.resolve(response([])), {
+    renderLandingPage({
       sportsResponse: Promise.resolve(response({ detail: "unavailable" }, 503)),
     });
 

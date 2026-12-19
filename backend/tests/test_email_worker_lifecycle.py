@@ -37,6 +37,9 @@ def test_email_worker_starts_and_stops_with_app_lifespan_without_provider(
     async def no_indexes(_database):
         return None
 
+    async def no_announcement_expiry_migration(_database):
+        return None
+
     async def waiting_loop(*args):
         started.append(args)
         try:
@@ -45,18 +48,21 @@ def test_email_worker_starts_and_stops_with_app_lifespan_without_provider(
             stopped.append(args)
 
     monkeypatch.setattr("app.main.initialize_database_indexes", no_indexes)
+    monkeypatch.setattr("app.main.extend_announcement_expiry_through_event", no_announcement_expiry_migration)
     monkeypatch.setattr("app.main._calendar_outbox_loop", waiting_loop)
     monkeypatch.setattr("app.main.email_outbox_loop", waiting_loop)
+    monkeypatch.setattr("app.main._announcement_cleanup_loop", waiting_loop)
+    monkeypatch.setattr("app.main.announcement_email_campaign_loop", waiting_loop)
     settings = Settings(_env_file=None, mongodb_uri="mongodb://unused")
 
     with TestClient(create_app(settings, manager)):
         assert manager.ready is True
-        assert len(started) == 2
+        assert len(started) == 4
         assert logging.getLogger("app").level == logging.INFO
 
     assert manager.closed is True
     assert manager.ready is False
-    assert len(stopped) == 2
+    assert len(stopped) == 4
     assert "Background workers scheduled" in caplog.text
 
 

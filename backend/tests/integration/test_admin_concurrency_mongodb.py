@@ -6,14 +6,16 @@ from uuid import uuid4
 
 import pytest
 from bson import ObjectId
+from cryptography.fernet import Fernet
 from pymongo import AsyncMongoClient
-from pymongo.errors import DuplicateKeyError
+from pymongo.errors import BulkWriteError, DuplicateKeyError
 
-from app.contracts.booking import BookingRequest
-from app.contracts.booking import TimeInterval
+from app.config import Settings
+from app.contracts.booking import BookingRequest, TimeInterval
 from app.contracts.registration import RegistrationRequest
 from app.e3_persistence.admin_accounts import AdminEmailConflict, register_admin
-from app.e3_persistence.bookings import BookingBlocked, create_booking
+from app.e3_persistence.bookings import BookingBlocked, cancel_booking, create_booking
+from app.e3_persistence.email_outbox import content_from_event
 from app.e3_persistence.facility import (
     FacilityConfigurationConflict,
     add_admin_block,
@@ -50,6 +52,7 @@ async def _seed_court(database) -> tuple[str, str]:
     await database["sports"].insert_one(
         {
             "sport_id": sport_id,
+            "name": "Basketball",
             "active": True,
             "min_players": 1,
             "max_players": 4,
@@ -60,6 +63,8 @@ async def _seed_court(database) -> tuple[str, str]:
         {
             "court_id": court_id,
             "sport_id": sport_id,
+            "court_number": 1,
+            "court_name": "Main Court",
             "active": True,
             "capacity": 4,
             "timezone": "UTC",
@@ -100,6 +105,13 @@ def _booking_request(court_id: str, interval: TimeInterval) -> BookingRequest:
     )
 
 
+def _booking_email_settings() -> Settings:
+    return Settings(
+        _env_file=None,
+        email_payload_encryption_key=Fernet.generate_key().decode("ascii"),
+    )
+
+
 def _wait_once_per_task(barrier: asyncio.Barrier):
     seen: set[asyncio.Task] = set()
 
@@ -110,6 +122,186 @@ def _wait_once_per_task(barrier: asyncio.Barrier):
             await barrier.wait()
 
     return wait
+
+
+@pytest.mark.asyncio
+async def test_booking_emails_are_transactional_and_cancellation_is_idempotent(
+    monkeypatch,
+) -> None:
+    _require_local_uri(MONGODB_URI)
+    client = AsyncMongoClient(MONGODB_URI, tz_aware=True)
+    database = client[f"test_booking_email_notifications_{uuid4().hex}"]
+    settings = _booking_email_settings()
+    student = {
+        "full_name": "CourtSide Student",
+        "email": "courtside.student@example.com",
+    }
+    try:
+        await _require_local_replica_set(client)
+        await initialize_database_indexes(database)
+        court_id, _ = await _seed_court(database)
+        interval = _future_interval()
+        request = _booking_request(court_id, interval)
+        booking = await create_booking(
+            database,
+            request,
+            "booking-email-student",
+            "booking-email-confirmation",
+            student=student,
+            settings=settings,
+        )
+
+        confirmation = await database["email_outbox"].find_one(
+            {"event_key": f"booking-confirmation:{booking['booking_id']}"}
+        )
+        assert confirmation is not None
+        assert confirmation["category"] == "booking_confirmation"
+        assert confirmation["payload_encrypted"] is True
+        confirmation_content = content_from_event(settings, confirmation)
+        assert booking["reference"] in confirmation_content.text
+        assert "booking is confirmed" in confirmation_content.text.lower()
+        assert "Basketball" in confirmation_content.text
+        assert "Court 1 - Main Court" in confirmation_content.text
+
+        duplicate_request = await create_booking(
+            database,
+            request,
+            "booking-email-student",
+            "booking-email-confirmation",
+            student=student,
+            settings=settings,
+        )
+        assert duplicate_request["booking_id"] == booking["booking_id"]
+        assert (
+            await database["email_outbox"].count_documents(
+                {"event_key": f"booking-confirmation:{booking['booking_id']}"}
+            )
+            == 1
+        )
+
+        try:
+            await create_booking(
+                database,
+                request,
+                "conflicting-booking-student",
+                "booking-email-conflict",
+                student=student,
+                settings=settings,
+            )
+        except (BulkWriteError, DuplicateKeyError):
+            pass
+        else:
+            raise AssertionError("Overlapping booking unexpectedly succeeded.")
+        assert await database["email_outbox"].count_documents(
+            {"category": "booking_confirmation"}
+        ) == 1
+
+        cancellations = await asyncio.gather(
+            cancel_booking(
+                database,
+                booking["booking_id"],
+                "booking-email-student",
+                student=student,
+                settings=settings,
+            ),
+            cancel_booking(
+                database,
+                booking["booking_id"],
+                "booking-email-student",
+                student=student,
+                settings=settings,
+            ),
+        )
+        assert all(result["status"] == "cancelled" for result in cancellations)
+        cancellation = await database["email_outbox"].find_one(
+            {"event_key": f"booking-cancellation:{booking['booking_id']}"}
+        )
+        assert cancellation is not None
+        assert cancellation["category"] == "booking_cancellation"
+        cancellation_content = content_from_event(settings, cancellation)
+        assert booking["reference"] in cancellation_content.text
+        assert "booking has been cancelled" in cancellation_content.text.lower()
+        assert await database["email_outbox"].count_documents(
+            {"category": "booking_cancellation"}
+        ) == 1
+
+        next_interval = TimeInterval(
+            start=interval.start + timedelta(days=1),
+            end=interval.end + timedelta(days=1),
+        )
+        original_enqueue = booking_persistence.enqueue_booking_confirmation_email
+
+        async def enqueue_then_fail(*args, **kwargs):
+            await original_enqueue(*args, **kwargs)
+            raise RuntimeError("Simulated failure after outbox insertion.")
+
+        monkeypatch.setattr(
+            booking_persistence,
+            "enqueue_booking_confirmation_email",
+            enqueue_then_fail,
+        )
+        with pytest.raises(RuntimeError, match="Simulated failure"):
+            await create_booking(
+                database,
+                _booking_request(court_id, next_interval),
+                "booking-email-rollback-student",
+                "booking-email-rollback",
+                student=student,
+                settings=settings,
+            )
+
+        assert (
+            await database["bookings"].count_documents(
+                {"idempotency_key": "booking-email-rollback"}
+            )
+            == 0
+        )
+        assert await database["email_outbox"].count_documents(
+            {"category": "booking_confirmation"}
+        ) == 1
+
+        monkeypatch.setattr(
+            booking_persistence,
+            "enqueue_booking_confirmation_email",
+            original_enqueue,
+        )
+        rollback_booking = await create_booking(
+            database,
+            _booking_request(court_id, next_interval),
+            "booking-email-cancel-rollback-student",
+            "booking-email-cancel-rollback",
+            student=student,
+            settings=settings,
+        )
+        original_cancel_enqueue = booking_persistence.enqueue_booking_cancellation_email
+
+        async def cancel_enqueue_then_fail(*args, **kwargs):
+            await original_cancel_enqueue(*args, **kwargs)
+            raise RuntimeError("Simulated cancellation failure after outbox insertion.")
+
+        monkeypatch.setattr(
+            booking_persistence,
+            "enqueue_booking_cancellation_email",
+            cancel_enqueue_then_fail,
+        )
+        with pytest.raises(RuntimeError, match="Simulated cancellation failure"):
+            await cancel_booking(
+                database,
+                rollback_booking["booking_id"],
+                "booking-email-cancel-rollback-student",
+                student=student,
+                settings=settings,
+            )
+        persisted_booking = await database["bookings"].find_one(
+            {"booking_id": rollback_booking["booking_id"]}
+        )
+        assert persisted_booking["status"] == "confirmed"
+        assert await database["email_outbox"].count_documents(
+            {"category": "booking_cancellation"}
+        ) == 1
+    finally:
+        await client.drop_database(database.name)
+        await client.close()
 
 
 @pytest.mark.asyncio
@@ -285,6 +477,11 @@ async def test_concurrent_block_cancellation_and_booking_preserve_unrelated_reco
                     booking_request,
                     "concurrent-student",
                     "cancel-race-idempotency-key",
+                    student={
+                        "full_name": "Concurrent Student",
+                        "email": "concurrent.student@example.com",
+                    },
+                    settings=_booking_email_settings(),
                 )
             except BookingBlocked:
                 return None
@@ -344,6 +541,11 @@ async def test_booking_and_block_creation_are_serialized_by_court_revision(
                 _booking_request(court_id, interval),
                 "barrier-booking-user",
                 "booking-vs-block-create",
+                student={
+                    "full_name": "Barrier Student",
+                    "email": "barrier.student@example.com",
+                },
+                settings=_booking_email_settings(),
             )
 
         async def make_block():

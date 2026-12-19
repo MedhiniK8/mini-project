@@ -1,20 +1,24 @@
 import { useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../auth.jsx";
+import { useAdminAuth } from "../adminAuth.jsx";
+import AnnouncementNotification from "./AnnouncementNotification.jsx";
 
 const menu = [
   ["Home", "/"],
   ["Explore", "/#explore"],
   ["Court Booking", "/booking"],
+  ["Announcements", "/announcements"],
   ["My Bookings", "/my-bookings"],
   ["Settings", "/settings"],
   ["About Us", "/about"],
 ];
 
-export default function SiteShell({ children }) {
+export default function SiteShell({ children, showAnnouncementNotifications = false }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [logoutError, setLogoutError] = useState("");
-  const { user, logout } = useAuth();
+  const { user, logout, loading: studentLoading } = useAuth();
+  const { admin, loading: adminLoading } = useAdminAuth();
   const location = useLocation();
   const navigate = useNavigate();
 
@@ -77,6 +81,13 @@ export default function SiteShell({ children }) {
         </div>
         {menuOpen && <nav className="mobile-navigation" aria-label="Mobile navigation">{renderNav(true)}</nav>}
       </header>
+      {showAnnouncementNotifications && (
+        <AnnouncementNotification
+          account={user || admin}
+          role={user ? "student" : admin ? "admin" : undefined}
+          loading={studentLoading || adminLoading}
+        />
+      )}
       {logoutError && <p className="global-error" role="alert">{logoutError}</p>}
       {children}
     </div>

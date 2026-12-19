@@ -110,6 +110,13 @@ afterEach(() => {
 });
 
 describe("Admin page interactions", () => {
+  it("keeps the announcement notification bar off AdminLayout pages", async () => {
+    renderAdminLayout();
+
+    await screen.findByText("Admin");
+    expect(document.querySelector(".announcement-notification")).toBeNull();
+  });
+
   it("opens a closed sidebar and navigates to all seven Admin pages", async () => {
     renderAdminLayout();
     const destinations = [

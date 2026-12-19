@@ -11,6 +11,7 @@ from fastapi.encoders import jsonable_encoder
 from pymongo.asynchronous.database import AsyncDatabase
 from pymongo.errors import BulkWriteError, DuplicateKeyError, PyMongoError
 
+from app.config import Settings
 from app.contracts.booking import BookingRequest, TimeInterval
 from app.contracts.errors import ConflictError
 from app.e1_concurrency import InMemoryConcurrencyService
@@ -205,6 +206,7 @@ async def create_student_booking(
     session_and_user: tuple[dict[str, Any], dict[str, Any]] = Depends(require_student),
 ) -> dict[str, Any]:
     _, user = session_and_user
+    settings: Settings = request.app.state.settings
     service: InMemoryConcurrencyService = request.app.state.concurrency
     lock = None
     try:
@@ -249,6 +251,8 @@ async def create_student_booking(
             payload,
             user["usn"],
             idempotency_key,
+            student=user,
+            settings=settings,
         )
     except BookingBlocked as error:
         raise HTTPException(
@@ -387,6 +391,7 @@ async def cancel_student_booking(
     session_and_user: tuple[dict[str, Any], dict[str, Any]] = Depends(require_student),
 ) -> dict[str, Any]:
     _, user = session_and_user
+    settings: Settings = request.app.state.settings
     booking_key = str(booking_id)
     try:
         booking = await database["bookings"].find_one(
@@ -405,7 +410,13 @@ async def cancel_student_booking(
     except asyncio.TimeoutError as error:
         raise HTTPException(status_code=409, detail="The booking is being updated. Try again shortly.") from error
     try:
-        cancelled = await cancel_booking(database, booking_key, user["usn"])
+        cancelled = await cancel_booking(
+            database,
+            booking_key,
+            user["usn"],
+            student=user,
+            settings=settings,
+        )
     except BookingNotFound as error:
         raise HTTPException(status_code=404, detail="Booking not found.") from error
     except CancellationNotAllowed as error:

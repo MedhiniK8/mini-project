@@ -70,6 +70,39 @@ REQUIRED_INDEXES = (
         "ix_announcements_creator",
         (("created_by_user_id", ASCENDING),),
     ),
+    IndexSpec(
+        "announcements",
+        "ix_announcements_published_at",
+        (("published_at", ASCENDING),),
+    ),
+    IndexSpec(
+        "announcements",
+        "ix_announcements_email_publication_pending",
+        (("status", ASCENDING), ("email_notifications_pending", ASCENDING), ("published_at", ASCENDING)),
+    ),
+    IndexSpec(
+        "announcements",
+        "ttl_announcements_expiry",
+        (("expires_at", ASCENDING),),
+        expire_after_seconds=0,
+    ),
+    IndexSpec(
+        "announcement_reads",
+        "uq_announcement_reads_account_announcement",
+        (("announcement_id", ASCENDING), ("account_type", ASCENDING), ("account_id", ASCENDING)),
+        unique=True,
+    ),
+    IndexSpec(
+        "announcement_reads",
+        "ix_announcement_reads_account",
+        (("account_type", ASCENDING), ("account_id", ASCENDING)),
+    ),
+    IndexSpec(
+        "announcement_reads",
+        "ttl_announcement_reads_expiry",
+        (("expires_at", ASCENDING),),
+        expire_after_seconds=0,
+    ),
     IndexSpec("sports", "uq_sports_id", (("sport_id", ASCENDING),), unique=True),
     IndexSpec("courts", "uq_courts_id", (("court_id", ASCENDING),), unique=True),
     IndexSpec(
@@ -176,6 +209,17 @@ REQUIRED_INDEXES = (
         "email_outbox",
         "ix_email_outbox_status_lease",
         (("status", ASCENDING), ("lease_until", ASCENDING)),
+    ),
+    IndexSpec(
+        "announcement_email_campaigns",
+        "uq_announcement_email_campaign_id",
+        (("announcement_id", ASCENDING),),
+        unique=True,
+    ),
+    IndexSpec(
+        "announcement_email_campaigns",
+        "ix_announcement_email_campaign_claim",
+        (("status", ASCENDING), ("available_at", ASCENDING), ("lease_until", ASCENDING)),
     ),
     IndexSpec(
         "registration_challenges",

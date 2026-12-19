@@ -28,6 +28,7 @@ export default function AdminLayout({ children }) {
   const menu = [
     ["Home", "/admin"],
     ["Announcements", "/admin/announcements"],
+    ["View Announcements", "/announcements"],
     ["Bookings", "/admin/bookings"],
     ["Block Out", "/admin/blockouts"],
     ["Sports", "/admin/sports"],
