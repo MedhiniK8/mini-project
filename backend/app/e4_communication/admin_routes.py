@@ -273,8 +273,8 @@ async def verify_registration(
         value=token,
         max_age=settings.session_lifetime_seconds,
         httponly=True,
-        secure=settings.session_cookie_secure,
-        samesite="strict",
+        secure=settings.session_cookie_is_secure,
+        samesite=settings.session_cookie_samesite,
         path="/",
     )
     return AdminSessionResponse(user=_admin_view(result["account"]), csrf_token=csrf_token)
@@ -370,8 +370,8 @@ async def login(
         value=token,
         max_age=settings.session_lifetime_seconds,
         httponly=True,
-        secure=settings.session_cookie_secure,
-        samesite="strict",
+        secure=settings.session_cookie_is_secure,
+        samesite=settings.session_cookie_samesite,
         path="/",
     )
     return AdminSessionResponse(user=_admin_view(admin), csrf_token=csrf_token)
@@ -400,8 +400,8 @@ async def logout(
     response.delete_cookie(
         key=settings.session_cookie_name,
         httponly=True,
-        secure=settings.session_cookie_secure,
-        samesite="strict",
+        secure=settings.session_cookie_is_secure,
+        samesite=settings.session_cookie_samesite,
         path="/",
     )
     response.status_code = status.HTTP_204_NO_CONTENT

@@ -215,8 +215,8 @@ async def login(
         value=token,
         max_age=settings.session_lifetime_seconds,
         httponly=True,
-        secure=settings.session_cookie_secure,
-        samesite="strict",
+        secure=settings.session_cookie_is_secure,
+        samesite=settings.session_cookie_samesite,
         path="/",
     )
     return SessionResponse(user=_student_view(user), csrf_token=csrf_token)
@@ -276,8 +276,8 @@ async def common_login(
         value=token,
         max_age=settings.session_lifetime_seconds,
         httponly=True,
-        secure=settings.session_cookie_secure,
-        samesite="strict",
+        secure=settings.session_cookie_is_secure,
+        samesite=settings.session_cookie_samesite,
         path="/",
     )
     if account_type == "admin":
@@ -328,8 +328,8 @@ async def logout(
     response.delete_cookie(
         key=settings.session_cookie_name,
         httponly=True,
-        secure=settings.session_cookie_secure,
-        samesite="strict",
+        secure=settings.session_cookie_is_secure,
+        samesite=settings.session_cookie_samesite,
         path="/",
     )
     response.status_code = status.HTTP_204_NO_CONTENT

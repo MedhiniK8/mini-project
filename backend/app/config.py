@@ -34,6 +34,16 @@ class Settings(BaseSettings):
     email_payload_encryption_key_id: str = "primary"
 
     @property
+    def session_cookie_is_secure(self) -> bool:
+        """Never issue an insecure cookie to an HTTPS frontend deployment."""
+        return self.session_cookie_secure or self.frontend_origin.startswith("https://")
+
+    @property
+    def session_cookie_samesite(self) -> str:
+        """Allow cross-site Vercel-to-Render cookies only with Secure enabled."""
+        return "none" if self.session_cookie_is_secure else "strict"
+
+    @property
     def smtp_configured(self) -> bool:
         return bool(
             self.smtp_email
