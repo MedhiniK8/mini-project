@@ -80,6 +80,9 @@ async def register(
     except RegistrationChallengeConflict as error:
         # Keep the response shape and status the same as a newly created challenge.
         # This opaque ID intentionally has no backing challenge for an existing account.
+        _LOGGER.info(
+            "Student registration challenge not queued: category=registration_conflict"
+        )
         challenge_id = secrets.token_hex(12)
     except (RegistrationEmailUnavailable, EmailPayloadEncryptionUnavailable) as error:
         _LOGGER.warning(
@@ -183,11 +186,18 @@ async def resend_registration(
         )
     except RegistrationOtpCooldown as error:
         # Do not distinguish a live challenge's cooldown from an unknown challenge ID.
+        _LOGGER.info("Student OTP resend not queued: category=resend_cooldown")
         return RegistrationResendResponse()
     except RegistrationChallengeUnavailable as error:
+        _LOGGER.info(
+            "Student OTP resend not queued: category=resend_challenge_unavailable"
+        )
         return RegistrationResendResponse()
     except (RegistrationEmailUnavailable, EmailPayloadEncryptionUnavailable):
         # The service defers before mutation/queueing when a challenge key is unavailable.
+        _LOGGER.warning(
+            "Student OTP resend not queued: category=resend_email_configuration"
+        )
         return RegistrationResendResponse()
     except HTTPException:
         raise

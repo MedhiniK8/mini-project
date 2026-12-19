@@ -61,6 +61,10 @@ def create_app(
                 email_task = asyncio.create_task(
                     email_outbox_loop(manager.database, configured_settings)
                 )
+                _LOGGER.info(
+                    "Background workers scheduled: category=email_and_calendar_outbox "
+                    "database_indexes_ready=true"
+                )
             yield
         finally:
             if outbox_task is not None:

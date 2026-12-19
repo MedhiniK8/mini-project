@@ -660,7 +660,10 @@ def test_registration_start_is_rate_limited_by_email_and_ip():
         assert responses[-1].status_code == 429
 
 
-def test_duplicate_student_start_verify_and_resend_responses_do_not_disclose_account_state():
+def test_duplicate_student_start_verify_and_resend_responses_do_not_disclose_account_state(
+    caplog,
+):
+    caplog.set_level("INFO")
     database = FakeDatabase()
     settings = _settings()
     with _client(database, settings) as client:
@@ -703,6 +706,11 @@ def test_duplicate_student_start_verify_and_resend_responses_do_not_disclose_acc
         assert registered_duplicate.json() | {"challenge_id": first_challenge["challenge_id"]} == first_challenge
         assert len(database.users.documents) == 1
         assert database["registration_challenges"].documents == []
+
+    assert "category=registration_conflict" in caplog.text
+    assert "category=resend_challenge_unavailable" in caplog.text
+    assert valid_payload()["email"] not in caplog.text
+    assert code not in caplog.text
 
 
 def test_student_verification_race_conflict_uses_generic_response():

@@ -1,8 +1,10 @@
 import asyncio
 
 from fastapi.testclient import TestClient
+import pytest
 
 from app.config import Settings
+from app.e4_communication import email_worker
 from app.main import create_app
 
 
@@ -67,3 +69,27 @@ def test_email_worker_is_not_started_when_mongodb_is_unavailable(monkeypatch) ->
 
     assert started == []
     assert manager.closed is True
+
+
+def test_email_worker_logs_start_and_shutdown_without_sensitive_values(
+    monkeypatch, caplog
+) -> None:
+    caplog.set_level("INFO")
+    settings = Settings(
+        _env_file=None,
+        brevo_api_key="test-api-key",
+        brevo_sender_email="sender@example.com",
+        brevo_sender_name="CourtSide",
+    )
+
+    async def cancel_on_first_poll(*_args, **_kwargs):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(email_worker, "deliver_email_batch", cancel_on_first_poll)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(email_worker.email_outbox_loop(object(), settings))
+
+    assert "Email worker started: provider_configured=True" in caplog.text
+    assert "Email worker stopped: reason=shutdown" in caplog.text
+    assert "test-api-key" not in caplog.text
+    assert "sender@example.com" not in caplog.text

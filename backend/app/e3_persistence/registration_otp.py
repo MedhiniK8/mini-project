@@ -200,6 +200,10 @@ async def start_registration_challenge(
             await session.with_transaction(transaction_body)
     except DuplicateKeyError as error:
         raise RegistrationChallengeConflict from error
+    _LOGGER.info(
+        "Registration email queued: category=registration_otp purpose=%s",
+        purpose,
+    )
     return str(challenge_id)
 
 
@@ -271,9 +275,16 @@ async def resend_registration_challenge(
     if outcome == "cooldown":
         raise RegistrationOtpCooldown
     if outcome == "key_unavailable":
+        _LOGGER.warning(
+            "Registration resend not queued: category=encryption_key_id_unavailable"
+        )
         raise RegistrationEmailUnavailable
     if outcome != "queued":
         raise RegistrationChallengeUnavailable
+    _LOGGER.info(
+        "Registration resend queued: category=registration_otp purpose=%s",
+        purpose,
+    )
 
 
 async def verify_registration_challenge(

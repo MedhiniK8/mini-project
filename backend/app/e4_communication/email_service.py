@@ -130,6 +130,7 @@ async def _deliver_with_client(
         _LOGGER.warning("Email delivery failed: category=invalid_email_message")
         return DeliveryResult(False, "invalid_email_message", False)
 
+    _LOGGER.info("Brevo API request started")
     try:
         response = await client.post(
             BREVO_EMAIL_ENDPOINT,
@@ -150,9 +151,15 @@ async def _deliver_with_client(
         return DeliveryResult(False, "brevo_request_error", True)
 
     if 200 <= response.status_code < 300:
+        _LOGGER.info(
+            "Brevo API request accepted: status_code=%s", response.status_code
+        )
         return DeliveryResult(True)
     if response.status_code == 429:
-        _LOGGER.warning("Email delivery failed: category=brevo_rate_limited")
+        _LOGGER.warning(
+            "Email delivery failed: category=brevo_rate_limited status_code=%s",
+            response.status_code,
+        )
         return DeliveryResult(
             False,
             "brevo_rate_limited",
@@ -160,13 +167,22 @@ async def _deliver_with_client(
             _retry_after_seconds(response),
         )
     if response.status_code in {408, 425} or response.status_code >= 500:
-        _LOGGER.warning("Email delivery failed: category=brevo_temporary_failure")
+        _LOGGER.warning(
+            "Email delivery failed: category=brevo_temporary_failure status_code=%s",
+            response.status_code,
+        )
         return DeliveryResult(False, "brevo_temporary_failure", True)
     if response.status_code in {401, 403}:
-        _LOGGER.warning("Email delivery failed: category=brevo_authentication_failed")
+        _LOGGER.warning(
+            "Email delivery failed: category=brevo_authentication_failed status_code=%s",
+            response.status_code,
+        )
         return DeliveryResult(False, "brevo_authentication_failed", False)
     if 400 <= response.status_code < 500:
-        _LOGGER.warning("Email delivery failed: category=brevo_request_rejected")
+        _LOGGER.warning(
+            "Email delivery failed: category=brevo_request_rejected status_code=%s",
+            response.status_code,
+        )
         return DeliveryResult(False, "brevo_request_rejected", False)
 
     _LOGGER.warning("Email delivery failed: category=brevo_unexpected_response")

@@ -83,6 +83,8 @@ async def _deliver_with_response(status: int, *, headers=None, body=""):
 
 @pytest.mark.asyncio
 async def test_brevo_success_uses_https_api_key_header_and_payload_without_logging(caplog) -> None:
+    caplog.set_level("INFO")
+    caplog.set_level("INFO")
     result, requests = await _deliver_with_response(201)
     assert result.accepted is True
     request = requests[0]
@@ -92,6 +94,8 @@ async def test_brevo_success_uses_https_api_key_header_and_payload_without_loggi
     assert payload["subject"] == "Subject"
     assert payload["textContent"] == "Text"
     assert payload["htmlContent"] == "<p>HTML</p>"
+    assert "Brevo API request started" in caplog.text
+    assert "Brevo API request accepted: status_code=201" in caplog.text
     assert "private-test-api-key" not in caplog.text
     assert "recipient@example.com" not in caplog.text
 
@@ -177,7 +181,9 @@ async def test_invalid_message_never_reaches_http_client(recipient, subject) -> 
 
 
 @pytest.mark.asyncio
-async def test_worker_retries_brevo_rate_limit_using_bounded_retry_after() -> None:
+async def test_worker_retries_brevo_rate_limit_using_bounded_retry_after(caplog) -> None:
+    caplog.set_level("INFO")
+    caplog.set_level("INFO")
     from test_email_outbox import MemoryDatabase
 
     database = MemoryDatabase()
@@ -208,6 +214,44 @@ async def test_worker_retries_brevo_rate_limit_using_bounded_retry_after() -> No
     assert event["attempts"] == 1
     assert event["error_category"] == "brevo_rate_limited"
     assert event["available_at"] >= datetime.now(timezone.utc) + timedelta(seconds=119)
+    assert "Email outbox event claimed: category=registration_otp" in caplog.text
+    assert "Email delivery failed: category=brevo_rate_limited" in caplog.text
+    assert "Email outbox event pending: category=brevo_rate_limited" in caplog.text
+    assert "recipient@example.com" not in caplog.text
+    assert "123456" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_worker_logs_successful_delivery_without_sensitive_values(caplog) -> None:
+    caplog.set_level("INFO")
+    caplog.set_level("INFO")
+    from test_email_outbox import MemoryDatabase
+
+    database = MemoryDatabase()
+    settings = _brevo_settings(_key())
+    await enqueue_email(
+        database,
+        event_key="worker:successful-delivery",
+        recipient="recipient@example.com",
+        category="registration_otp",
+        content=EmailContent("OTP", "Code 987654", "<p>Code 987654</p>"),
+        settings=settings,
+    )
+
+    async def handler(request):
+        return httpx.Response(201, request=request)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    assert await deliver_email_batch(database, settings, client=client) == 1
+    await client.aclose()
+
+    event = database.outbox.documents[0]
+    assert event["status"] == "delivered"
+    assert "Email outbox event claimed: category=registration_otp" in caplog.text
+    assert "Brevo API request started" in caplog.text
+    assert "Email outbox event delivered: category=registration_otp" in caplog.text
+    assert "recipient@example.com" not in caplog.text
+    assert "987654" not in caplog.text
 
 def _brevo_settings(key: str | None, key_id: str = "primary") -> Settings:
     return Settings(
